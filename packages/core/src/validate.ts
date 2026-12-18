@@ -37,7 +37,10 @@ export function validateProject(doc: unknown): ValidationIssue[] {
   if (!isFiniteNumber(doc.schemaVersion) || doc.schemaVersion < 1) {
     push('schemaVersion', '必须为 >= 1 的整数');
   } else if (doc.schemaVersion > SCHEMA_VERSION) {
-    push('schemaVersion', `工程版本 ${doc.schemaVersion} 高于当前程序支持的 ${SCHEMA_VERSION}，请升级程序`);
+    push(
+      'schemaVersion',
+      `工程版本 ${doc.schemaVersion} 高于当前程序支持的 ${SCHEMA_VERSION}，请升级程序`,
+    );
   }
   if (typeof doc.name !== 'string' || doc.name.trim() === '') {
     push('name', '项目名不能为空');
@@ -64,7 +67,8 @@ export function validateProject(doc: unknown): ValidationIssue[] {
   if (!isRecord(audio)) {
     push('audio', '缺少音频设置');
   } else {
-    if (!isFiniteNumber(audio.sampleRate) || audio.sampleRate <= 0) push('audio.sampleRate', '必须为正数');
+    if (!isFiniteNumber(audio.sampleRate) || audio.sampleRate <= 0)
+      push('audio.sampleRate', '必须为正数');
     if (audio.channels !== 1 && audio.channels !== 2) push('audio.channels', '仅支持 1 或 2 声道');
   }
 

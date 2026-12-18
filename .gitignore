@@ -3,5 +3,7 @@ dist/
 target/
 coverage/
 .vite/
+.cargo-home/
+artifacts/
 *.tsbuildinfo
 *.local

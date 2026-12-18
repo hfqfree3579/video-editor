@@ -1,0 +1,25 @@
+{
+  "name": "@videostudio/editor-shell",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@videostudio/core": "workspace:*",
+    "@videostudio/editor-basic": "workspace:*",
+    "@videostudio/editor-pro": "workspace:*",
+    "@videostudio/runtime": "workspace:*",
+    "@videostudio/state": "workspace:*",
+    "@videostudio/ui": "workspace:*",
+    "react": "^19.3.1",
+    "zustand": "^5.1.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.4"
+  }
+}

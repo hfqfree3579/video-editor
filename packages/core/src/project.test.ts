@@ -1,16 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import {
-  addTrackCommand,
-  removeTrackCommand,
-  renameProjectCommand,
-} from './commands.js';
-import {
-  createClip,
-  createProject,
-  findClip,
-  projectDurationUs,
-  sourceSpanUs,
-} from './project.js';
+import { addTrackCommand, removeTrackCommand, renameProjectCommand } from './commands.js';
+import { createClip, createProject, findClip, projectDurationUs, sourceSpanUs } from './project.js';
 import { parseProject, serializeProject } from './serialize.js';
 import { validateProject } from './validate.js';
 

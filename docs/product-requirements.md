@@ -144,9 +144,17 @@ V1 质量门槛（缺一不可）：lint 通过、typecheck 通过、单元测�
 
 ---
 
-## 9. 假设与待确认
+## 9. 假设与已确认事项
 
-1. V1 UI 文案为中文（默认），i18n 留待后续。
-2. V1 输出颜色空间按 sRGB/BT.709、8bit 处理。
-3. V1 仅支持恒定帧率素材的可靠预览；可变帧率素材按“取最近帧”处理并在文档说明。
-4. FFmpeg 分发形态（LGPL + openh264/硬件编码 vs GPL + x264）需在阶段 3 前决策，见 `release-and-packaging.md` 与 `risks-and-licenses.md`。
+已确认（2026-12-18，用户“按推荐执行”）：
+
+1. FFmpeg 采用 LGPL 构建 + 硬件编码/openh264，不使用 x264（见 `risks-and-licenses.md` R-01）。
+2. Windows 安装器 NSIS 为主、MSI 同时产出；未签名交付。
+3. V1 范围以本文件第 2/3 节为准。
+4. Web 导出按“WebCodecs 可用 MP4，否则 WebM 降级并明示”。
+
+仍为假设（阶段 2 验证）：
+
+5. V1 UI 文案为中文（默认），i18n 留待后续。
+6. V1 输出颜色空间按 sRGB/BT.709、8bit 处理。
+7. V1 对可变帧率素材按“取最近帧”处理并在文档说明。

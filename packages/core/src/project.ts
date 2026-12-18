@@ -282,10 +282,7 @@ export function findAsset(doc: ProjectDoc, assetId: string | null): MediaAsset |
   return doc.assets.find((asset) => asset.id === assetId) ?? null;
 }
 
-export function findClip(
-  doc: ProjectDoc,
-  clipId: string,
-): { track: Track; clip: Clip } | null {
+export function findClip(doc: ProjectDoc, clipId: string): { track: Track; clip: Clip } | null {
   for (const track of doc.tracks) {
     const clip = track.clips.find((item) => item.id === clipId);
     if (clip) return { track, clip };

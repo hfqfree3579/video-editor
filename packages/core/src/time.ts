@@ -27,12 +27,7 @@ export const FPS = {
 } as const satisfies Record<string, Rational>;
 
 export function isValidRational(fps: Rational): boolean {
-  return (
-    Number.isFinite(fps.num) &&
-    Number.isFinite(fps.den) &&
-    fps.num > 0 &&
-    fps.den > 0
-  );
+  return Number.isFinite(fps.num) && Number.isFinite(fps.den) && fps.num > 0 && fps.den > 0;
 }
 
 /** 单帧时长（微秒，浮点中间值，仅用于换算与进度估算）。 */
@@ -85,9 +80,7 @@ export function formatTimecode(timeUs: Us, fps: Rational): string {
   const seconds = totalSeconds % 60;
   const minutes = Math.floor(totalSeconds / 60) % 60;
   const hours = Math.floor(totalSeconds / 3600);
-  return [hours, minutes, seconds, frames]
-    .map((n) => String(n).padStart(2, '0'))
-    .join(':');
+  return [hours, minutes, seconds, frames].map((n) => String(n).padStart(2, '0')).join(':');
 }
 
 /** 秒（UI 输入用）→ 微秒，四舍五入到整型。 */

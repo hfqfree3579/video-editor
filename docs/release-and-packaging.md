@@ -24,13 +24,14 @@
 
 | 依赖 | 实测 | 结论 |
 | --- | --- | --- |
-| Rust / Cargo | 1.88.0，host `x86_64-pc-windows-msvc` | 满足 Tauri 2 |
+| Rust / Cargo | 默认 stable 1.88.0（host `x86_64-pc-windows-msvc`）；已安装 **1.92.0** 供 Tauri 使用 | tauri 2.13 依赖要求 rustc ≥ 1.92，构建脚本以 `RUSTUP_TOOLCHAIN=1.92.0` 指定，不修改全局默认 |
 | MSVC | VS 生成工具 2022 17.14.7（含 VC Tools x64/x86） | 满足链接需求 |
 | Windows SDK | 10.0.26100.0 | 满足 WiX/NSIS 与系统 API |
 | WebView2 Runtime | 已安装 126.x / 137.x | 本机可运行；安装包仍需声明该前提 |
 | Node | 24.17.0（npm 11.13 / corepack pnpm） | 满足 Vite/React |
 | FFmpeg | **缺失** | 阶段 2/3 需引入并登记校验和 |
-| 磁盘/路径 | 工作目录为中文路径 `e:\视频剪切工具` | 已验证 node/pnpm/vite 可用；Rust `target` 与 FFmpeg 参数仍需在中文路径下实测 |
+| Cargo 源 | 用户级 `~/.cargo/config` 指向 USTC 镜像，该索引返回 404 | `scripts/build-desktop.ps1` 将 `CARGO_HOME` 指向项目内 `.cargo-home`（走 crates.io 稀疏索引），保证可复现构建；未修改用户全局配置 |
+| 磁盘/路径 | 工作目录为中文路径 `e:\视频剪切工具` | 已验证 node/pnpm/vite/tauri 前端构建可用；Rust `target` 与 FFmpeg 参数仍需在中文路径下实测 |
 
 结论：本机具备**本地**构建 Windows 产物的完整链路，不依赖“只能靠 CI”的兜底；但 FFmpeg 需自行引入（见第 4 节）。
 
@@ -57,12 +58,13 @@
 }
 ```
 
-决策点：
+决策点（已确认）：
 
-- **安装器格式**：MSI 适合企业分发与静默安装；NSIS 体积小、可选安装路径。V1 建议以 NSIS 为主、MSI 为次，二者都实测后写结论。
+- **安装器格式**：**NSIS 为主**，同时产出 **MSI**（两者都构建；交付说明注明差异与推荐用法）。
 - **WebView2**：使用 `downloadBootstrapper`（离线环境改为 `embedBootstrapper` 或提示用户安装）。
 - **图标**：必须使用自制图标，不复制第三方品牌素材。
 - **版本号**：与 `package.json` 版本保持一致，由构建脚本注入，避免多处手改。
+- **签名**：无证书，**未签名交付**；在交付文档与“关于”页面说明 SmartScreen 提示与绕过方式，不伪称已签名。
 
 ---
 
@@ -79,12 +81,12 @@
 | 校验 | 启动时执行 `ffmpeg -version`，失败给出可读错误（不静默降级） |
 | 更新 | 仅通过版本号变更 + 重新校验，不做静默自动更新 |
 
-### 4.2 构建变体与编码器策略（需用户决策）
+### 4.2 构建变体与编码器策略（已决策）
 
-| 方案 | 编码器 | 优点 | 代价 | 建议 |
+| 方案 | 编码器 | 优点 | 代价 | 结论 |
 | --- | --- | --- | --- | --- |
-| A. LGPL 构建 | `h264_mf`（Media Foundation）/ `h264_nvenc` / `h264_amf` / `libopenh264` | 不传染应用许可；Windows 上硬件编码可用 | 质量/兼容性依赖硬件与 openh264；需运行时探测 | **首选** |
-| B. GPL 构建 | `libx264` | 编码质量与参数控制成熟、行为一致 | 分发 GPL 义务（提供源码、许可声明，不能附加限制） | 仅在许可证方案允许时采用 |
+| A. LGPL 构建 | `h264_mf`（Media Foundation）/ `h264_nvenc` / `h264_amf` / `libopenh264` | 不传染应用许可；Windows 上硬件编码可用 | 质量/兼容性依赖硬件与 openh264；需运行时探测 | **已采用（2026-12-18）** |
+| B. GPL 构建 | `libx264` | 编码质量与参数控制成熟、行为一致 | 分发 GPL 义务（提供源码、许可声明，不能附加限制） | 不采用 |
 
 无论选哪种，导出器都必须：
 

@@ -93,10 +93,7 @@ export function redo(history: History, doc: ProjectDoc): ApplyResult | null {
   const entry = history.redo[history.redo.length - 1];
   if (!entry) return null;
 
-  const reapplied = entry.commands.reduce<ProjectDoc>(
-    (current, command) => command.apply(current),
-    doc,
-  );
+  const reapplied = entry.commands.reduce<ProjectDoc>((current, command) => command.apply(current), doc);
 
   return {
     doc: reapplied,

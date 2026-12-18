@@ -1,13 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { addTrackCommand, createProject, renameProjectCommand } from '@videostudio/core';
-import {
-  COALESCE_WINDOW_MS,
-  HISTORY_LIMIT,
-  applyCommand,
-  emptyHistory,
-  redo,
-  undo,
-} from './history.js';
+import { COALESCE_WINDOW_MS, HISTORY_LIMIT, applyCommand, emptyHistory, redo, undo } from './history.js';
 
 describe('命令历史', () => {
   it('执行后可撤销回原始文档', () => {

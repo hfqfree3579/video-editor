@@ -8,8 +8,7 @@ import { PROJECT_FILE_KIND, APP_VERSION, type ProjectDoc } from './project.js';
 import { validateProject, type ValidationIssue } from './validate.js';
 
 export type ParseProjectResult =
-  | { ok: true; doc: ProjectDoc; appliedMigrations: number[] }
-  | { ok: false; issues: ValidationIssue[] };
+  { ok: true; doc: ProjectDoc; appliedMigrations: number[] } | { ok: false; issues: ValidationIssue[] };
 
 export function parseProject(text: string): ParseProjectResult {
   let raw: unknown;
@@ -30,7 +29,9 @@ export function parseProject(text: string): ParseProjectResult {
   if (record.kind !== PROJECT_FILE_KIND) {
     return {
       ok: false,
-      issues: [{ path: 'kind', message: `不是 VideoStudio 工程文件（kind=${JSON.stringify(record.kind)}）` }],
+      issues: [
+        { path: 'kind', message: `不是 VideoStudio 工程文件（kind=${JSON.stringify(record.kind)}）` },
+      ],
     };
   }
 
@@ -65,6 +66,7 @@ export function serializeProject(doc: ProjectDoc): string {
 
 /** 内容哈希（用于“草稿是否比工程文件新”的比较，避免误判覆盖）。 */
 export function projectContentFingerprint(doc: ProjectDoc): string {
-  const { updatedAt: _updatedAt, ...rest } = doc;
+  const rest: Record<string, unknown> = { ...doc };
+  delete rest.updatedAt;
   return JSON.stringify(rest);
 }

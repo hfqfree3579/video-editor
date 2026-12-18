@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "VideoStudio 默认窗口能力（阶段 1 仅核心能力）",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

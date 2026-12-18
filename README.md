@@ -1,13 +1,19 @@
 # VideoStudio
 
-轻量级、跨平台视频剪辑软件（Web + Windows 桌面，架构兼容 macOS）。当前处于 **阶段 0：现状审查与正式架构设计**，仓库内为设计文档 + 可运行的最小骨架，尚未实现剪辑功能。
+轻量级、跨平台视频剪辑软件（Web + Windows 桌面，架构兼容 macOS）。当前处于 **阶段 1：工程骨架与双模式 UI**：双模式外壳、命令系统、状态管理与两端启动已可用；剪辑、导入与导出尚未实现。
 
 ## 目录
 
 ```text
-apps/web/            Vite + React 应用（阶段 1 起接入 Basic/Pro 外壳）
+apps/web/            Vite + React（浏览器运行）
+apps/desktop/        Tauri 2 桌面壳（src-tauri 为 Rust 工程）
 packages/core/       统一工程模型、时间/帧率、校验、迁移、命令
 packages/state/      Zustand store + 撤销/重做历史
+packages/runtime/    RuntimeAdapter 契约 + Web 实现
+packages/ui/         无业务状态的通用组件与全局样式
+packages/editor-basic/  基础模式外壳
+packages/editor-pro/    专业模式外壳
+packages/editor-shell/  外壳编排、快捷键、运行时能力显示
 docs/                设计文档（见下方索引）
 ```
 
@@ -15,27 +21,39 @@ docs/                设计文档（见下方索引）
 
 | 工具 | 版本要求 | 说明 |
 | --- | --- | --- |
-| Node.js | ≥ 20（本机实测 24.17.0） | 自带 corepack |
+| Node.js | ≥ 20（本机 24.17.0） | 自带 corepack |
 | pnpm | 由 `packageManager` 固定（12.29.0） | 通过 `corepack pnpm` 调用，无需全局安装 |
-| Rust + MSVC + Windows SDK | 仅桌面端需要（阶段 1 起） | 本机已具备（Rust 1.88 / VS 2022 / SDK 10.0.26100） |
-| FFmpeg | 阶段 2 起 | 当前未安装，由脚本下载并校验（阶段 3 固化） |
+| TypeScript | 6.0.x | 固定在 6.x：`typescript-eslint` 尚不支持 TS 7 |
+| Rust + MSVC + Windows SDK | 仅桌面端（Rust 1.88 / VS 2022 / SDK 10.0.26100） | WebView2 运行时需存在 |
+| FFmpeg | 阶段 2 起 | 当前未安装，阶段 3 固化为随包分发并校验 SHA-256 |
 
 ## 安装与启动
 
 ```powershell
-corepack pnpm install        # 安装依赖
-corepack pnpm dev            # 启动 Web 开发服务器 http://localhost:5173
+corepack pnpm install          # 安装依赖
+corepack pnpm dev              # Web: http://localhost:5173
+corepack pnpm dev:desktop      # 桌面: Tauri 开发窗口（dev 服务器 5174）
 ```
 
 ## 校验命令
 
 ```powershell
-corepack pnpm typecheck      # 全仓 TypeScript 类型检查
-corepack pnpm test           # Vitest 单元测试
-corepack pnpm build          # 构建 Web（tsc --noEmit + vite build）
+corepack pnpm lint             # ESLint（flat config）
+corepack pnpm typecheck        # 全仓 tsc --noEmit
+corepack pnpm test             # Vitest（node + jsdom 组件测试）
+corepack pnpm build            # 构建 Web + 桌面前端资源
+corepack pnpm format           # Prettier 检查（format:write 自动修复）
 ```
 
-> 阶段 0 尚未接入 ESLint 与 E2E（计划在阶段 1/2 落地），因此 `lint`、`test:e2e` 暂不可执行。
+桌面端本地构建（阶段 1 已验证 Debug 产物可启动，正式安装包属阶段 3）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\generate-icon.ps1
+corepack pnpm --filter @videostudio/desktop exec tauri icon src-tauri/app-icon.png
+powershell -ExecutionPolicy Bypass -File scripts\build-desktop.ps1
+```
+
+> `build-desktop.ps1` 会把 `CARGO_HOME` 指向项目内 `.cargo-home`：本机用户级 cargo 配置的镜像索引返回 404，改用 crates.io 稀疏索引以保证构建可复现。
 
 ## 文档索引
 
@@ -50,14 +68,19 @@ corepack pnpm build          # 构建 Web（tsc --noEmit + vite build）
 | [docs/release-and-packaging.md](docs/release-and-packaging.md) | Windows 构建、FFmpeg 分发、发布检查清单 |
 | [docs/risks-and-licenses.md](docs/risks-and-licenses.md) | 风险登记册与许可证清单 |
 
-## 当前能力状态
+## 能力状态
 
 | 能力 | 状态 |
 | --- | --- |
 | 统一工程模型 + 校验 + 迁移骨架 | 已实现（含单测） |
-| 命令系统 / 撤销重做 | 已实现（含事务组合并） |
-| Basic / Pro 模式切换（状态保留） | 已实现（含单测） |
-| 媒体导入、预览、导出、桌面打包 | 未实现（阶段 2 / 3） |
+| 命令系统 / 撤销重做 / 事务组合并 | 已实现（含单测） |
+| Basic / Pro 双外壳与状态保留 | 已实现（含组件测试） |
+| RuntimeAdapter 契约 + Web 实现 | 已实现（文件对话框/保存/日志） |
+| Tauri 2 桌面外壳启动 | 已实现（Debug 构建） |
+| 媒体导入、预览、时间轴编辑、导出 | 未实现（阶段 2） |
+| Windows 安装包 | 未实现（阶段 3） |
+
+> 界面中所有“阶段 2 接入”的空白区域均为明确的占位说明，不存在无响应按钮或伪造数据。
 
 ## 许可
 
