@@ -1,0 +1,16 @@
+{
+  "name": "@videostudio/state",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@videostudio/core": "workspace:*",
+    "zustand": "^5.0.8"
+  }
+}
