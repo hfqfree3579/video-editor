@@ -9,3 +9,7 @@ coverage/
 artifacts/
 *.tsbuildinfo
 *.local
+
+# 本地任务书与临时密钥文件，不进入版本库
+《VideoStudio Local 正式开发任务书 TRAE 执行版 V1.0.txt
+密钥.txt
