@@ -28,6 +28,7 @@ function createRuntime(overrides: Partial<RuntimeAdapter> = {}): RuntimeAdapter 
     saveProjectTextAs: async () => ({ saved: true, path: null, name: 'demo.vsproj' }),
     pickMediaFiles: async () => [],
     adoptMediaFiles: () => [],
+    resolveMediaUrl: async () => null,
     pickDirectory: async () => null,
     pickExportPath: async () => null,
     probeMedia: async () => null,
@@ -146,6 +147,76 @@ describe('编辑器会话', () => {
     expect(state.saveStatus).toBe('saved');
     expect(state.projectPath).toContain('会话测试.vsproj');
     expect(state.message).toContain('已保存');
+    // 工程名跟随保存文件名，且写回文件内容（避免界面显示「未命名项目」）。
+    expect(session.store.getState().doc.name).toBe('会话测试');
+    if (parsed.ok) expect(parsed.doc.name).toBe('会话测试');
+  });
+
+  it('重新打开工程时按绝对路径恢复素材，不再整批误报缺失', async () => {
+    let savedText = '';
+    const first = createSession(
+      createRuntime({
+        saveProjectText: async (text) => {
+          savedText = text;
+          return { saved: true, path: 'E:\\工程\\重开测试.vsproj', name: '重开测试.vsproj' };
+        },
+      }),
+    );
+    addVideoAsset(first);
+    await first.saveProject();
+
+    const requested: string[] = [];
+    const second = createSession(
+      createRuntime({
+        pickProjectFile: async () => ({
+          path: 'E:\\工程\\重开测试.vsproj',
+          name: '重开测试.vsproj',
+          text: savedText,
+        }),
+        resolveMediaUrl: async (path) => {
+          requested.push(path);
+          return 'blob:恢复的素材';
+        },
+      }),
+    );
+
+    await second.openProject();
+
+    const state = second.state.getState();
+    expect(requested).toEqual(['a.mp4']);
+    expect(second.store.getState().doc.assets).toHaveLength(1);
+    expect(state.missingAssetIds).toEqual([]);
+    expect(state.importing).toBe(false);
+  });
+
+  it('素材文件读不到时仍然标记为缺失', async () => {
+    let savedText = '';
+    const first = createSession(
+      createRuntime({
+        saveProjectText: async (text) => {
+          savedText = text;
+          return { saved: true, path: 'E:\\工程\\缺失测试.vsproj', name: '缺失测试.vsproj' };
+        },
+      }),
+    );
+    addVideoAsset(first);
+    await first.saveProject();
+
+    const second = createSession(
+      createRuntime({
+        pickProjectFile: async () => ({
+          path: 'E:\\工程\\缺失测试.vsproj',
+          name: '缺失测试.vsproj',
+          text: savedText,
+        }),
+        resolveMediaUrl: async () => null,
+      }),
+    );
+
+    await second.openProject();
+
+    const doc = second.store.getState().doc;
+    expect(second.state.getState().missingAssetIds).toEqual([doc.assets[0]!.id]);
   });
 
   it('分割与删除片段通过命令栈生效且可撤销', () => {

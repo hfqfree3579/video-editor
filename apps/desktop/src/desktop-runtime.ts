@@ -186,6 +186,17 @@ export function createDesktopRuntime(): RuntimeAdapter {
 
     adoptMediaFiles,
 
+    async resolveMediaUrl(path: string): Promise<string | null> {
+      try {
+        const bytes = await readFile(path);
+        const blob = new Blob([bytes], { type: mimeTypeForFile(baseName(path)) });
+        return URL.createObjectURL(blob);
+      } catch {
+        // 文件被移动、删除或无权限时返回 null，由界面标记为缺失素材。
+        return null;
+      }
+    },
+
     async pickDirectory(title: string): Promise<string | null> {
       const selected = await open({ directory: true, multiple: false, title });
       return typeof selected === 'string' ? selected : null;

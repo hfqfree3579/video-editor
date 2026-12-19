@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "VideoStudio",
+  "productName": "VideoStudio Local",
   "version": "0.1.0",
   "identifier": "com.videostudio.editor",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "VideoStudio",
+        "title": "VideoStudio Local",
         "width": 1280,
         "height": 800,
         "minWidth": 1024,
@@ -31,7 +31,11 @@
     "resources": [
       "resources/bin/ffmpeg.exe",
       "resources/bin/ffprobe.exe",
-      "resources/bin/FFMPEG_BUILD.json"
+      "resources/bin/FFMPEG_BUILD.json",
+      "resources/bin/SHA256SUMS",
+      "resources/licenses/THIRD-PARTY-NOTICES.md",
+      "resources/licenses/FFmpeg-LGPLv3.txt",
+      "resources/licenses/OpenH264-BSD.txt"
     ],
     "icon": [
       "icons/32x32.png",

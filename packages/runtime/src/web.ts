@@ -167,6 +167,11 @@ export function createWebRuntime(): RuntimeAdapter {
 
     adoptMediaFiles,
 
+    async resolveMediaUrl(): Promise<string | null> {
+      // 浏览器按路径读文件需要用户授权，统一交给“重新选择素材”处理。
+      return null;
+    },
+
     async pickDirectory(): Promise<string | null> {
       // 浏览器无法提供可长期读写的任意目录。
       return null;

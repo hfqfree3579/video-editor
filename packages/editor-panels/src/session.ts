@@ -17,8 +17,9 @@ import {
   parseProject,
   parseSrt,
   projectDurationUs,
-  removeAssetCommand,
   relocateAssetCommand,
+  renameProjectCommand,
+  removeAssetCommand,
   serializeProject,
   serializeSrt,
   type Clip,
@@ -262,6 +263,36 @@ export function createEditorSession({ store, runtime }: CreateSessionOptions): E
       .doc.assets.filter((asset) => !urls.has(asset.id))
       .map((asset) => asset.id);
 
+  /**
+   * 打开工程后按素材路径重新建立可播放 URL。
+   * 只有真正读不到文件的素材才会进入 missingAssetIds，避免“重开工程全部显示缺失”。
+   */
+  const adoptProjectAssets = async (): Promise<void> => {
+    const assets = store.getState().doc.assets;
+    const candidates = assets.filter(
+      (asset) =>
+        asset.source.type === 'file' &&
+        asset.source.pathKind === 'absolute' &&
+        asset.source.path.trim() !== '' &&
+        !urls.has(asset.id),
+    );
+    if (candidates.length === 0) {
+      setState({ missingAssetIds: computeMissing() });
+      return;
+    }
+    setState({ importing: true });
+    try {
+      await Promise.all(
+        candidates.map(async (asset) => {
+          const url = await runtime.resolveMediaUrl(asset.source.path).catch(() => null);
+          if (url) urls.set(asset.id, url);
+        }),
+      );
+    } finally {
+      setState({ importing: false, missingAssetIds: computeMissing() });
+    }
+  };
+
   const clearDraft = (): void => {
     setState({ draft: null });
     void runtime.local.clearRecovery().catch((error: unknown) =>
@@ -300,6 +331,10 @@ export function createEditorSession({ store, runtime }: CreateSessionOptions): E
     setState({ saveStatus: 'dirty' });
     scheduleAutosave();
   };
+
+  /** 从保存文件名推导工程名（去掉扩展名）。 */
+  const savedProjectName = (fileName: string): string =>
+    fileName.replace(/\.(vsproj|json)$/i, '').trim();
 
   const unsubscribe = store.subscribe((state, previous) => {
     if (state.doc !== previous.doc) markDirty();
@@ -984,6 +1019,27 @@ export function createEditorSession({ store, runtime }: CreateSessionOptions): E
         setState({ saveStatus: 'dirty', message: '已取消保存' });
         return;
       }
+      // 另存为后工程名跟随文件名，并把新名字写回同一文件，保证文件名与文件内容一致。
+      const nextName = savedProjectName(result.name);
+      if (result.path && nextName !== '' && nextName !== doc.name) {
+        suppressDirty = true;
+        try {
+          store.getState().dispatch(renameProjectCommand(doc.name, nextName));
+        } finally {
+          suppressDirty = false;
+        }
+        const rewritten = await runtime
+          .saveProjectText(serializeProject(store.getState().doc), result.name)
+          .catch(() => null);
+        if (rewritten && rewritten.saved) {
+          runtime.log({
+            level: 'info',
+            scope: 'project',
+            message: '工程名已随文件名更新',
+            detail: { from: doc.name, to: nextName, path: rewritten.path },
+          });
+        }
+      }
       setState({
         saveStatus: 'saved',
         projectPath: result.path,
@@ -1069,6 +1125,7 @@ export function createEditorSession({ store, runtime }: CreateSessionOptions): E
     }
     if (!picked) return;
     applyPickedProject(picked);
+    await adoptProjectAssets();
   }
 
   async function openRecentProject(path: string): Promise<void> {
@@ -1079,6 +1136,7 @@ export function createEditorSession({ store, runtime }: CreateSessionOptions): E
         return;
       }
       applyPickedProject(picked);
+      await adoptProjectAssets();
     } catch (error) {
       setState({ message: `打开失败：${describeError(error)}` });
     }
@@ -1117,6 +1175,7 @@ export function createEditorSession({ store, runtime }: CreateSessionOptions): E
       message: '已恢复未保存的草稿，请另存为工程文件',
       missingAssetIds: computeMissing(),
     });
+    void adoptProjectAssets();
   }
 
   function discardDraft(): void {

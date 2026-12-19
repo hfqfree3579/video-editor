@@ -74,6 +74,8 @@ export interface RuntimeAdapter {
   pickMediaFiles(): Promise<PickedMediaFile[]>;
   /** 接收拖放的文件（浏览器与 WebView 均提供 File 对象）。 */
   adoptMediaFiles(files: File[]): PickedMediaFile[];
+  /** 按工程中已保存的素材路径重新读取文件并生成可播放 URL；不支持或读取失败返回 null。 */
+  resolveMediaUrl(path: string): Promise<string | null>;
   /** 选择目录（设置中的缓存/模型/备份目录）；不可用时返回 null。 */
   pickDirectory(title: string): Promise<string | null>;
   /** 选择 MP4 导出目标路径；不可用时返回 null。 */

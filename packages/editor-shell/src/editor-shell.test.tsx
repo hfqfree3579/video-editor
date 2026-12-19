@@ -16,6 +16,7 @@ const runtime: RuntimeAdapter = {
   saveProjectTextAs: async () => ({ saved: true, path: null, name: 'demo.vsproj' }),
   pickMediaFiles: async () => [],
   adoptMediaFiles: () => [],
+  resolveMediaUrl: async () => null,
   pickDirectory: async () => null,
   pickExportPath: async () => null,
   probeMedia: async () => null,
