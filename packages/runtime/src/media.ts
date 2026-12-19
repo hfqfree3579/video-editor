@@ -94,6 +94,9 @@ export interface RenderPlanLayer {
   effects: RenderEffect[];
   fadeInUs: number;
   fadeOutUs: number;
+  /** 擦除转场：入/出阶段时长（0 表示无）。 */
+  wipeInUs: number;
+  wipeOutUs: number;
 }
 
 export interface RenderPlanAudio {

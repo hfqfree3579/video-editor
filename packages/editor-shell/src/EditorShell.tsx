@@ -85,6 +85,11 @@ export function EditorShell({ store, runtime }: EditorShellProps): ReactElement 
     const startX = typeof activator.clientX === 'number' ? activator.clientX : 0;
     const pointerX = startX + event.delta.x;
     const state = store.getState();
+    const track = activeSequence(state.doc).tracks.find((item) => item.id === trackId);
+    if (track?.locked) {
+      session.state.setState({ message: `轨道「${track.name}」已锁定，无法放入素材` });
+      return;
+    }
     // 落点时间 = 指针相对轨道左边缘的像素 / 缩放（px/s）。
     const timeUs = Math.max(0, ((pointerX - event.over.rect.left) / state.zoom) * 1_000_000);
     session.addAssetAt(assetId, trackId, snapToFrame(timeUs, activeSequence(state.doc).frameRate));

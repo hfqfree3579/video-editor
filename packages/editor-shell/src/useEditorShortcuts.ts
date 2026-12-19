@@ -45,6 +45,16 @@ export function useEditorShortcuts(session: EditorSession): void {
         session.setExportOpen(true);
         return;
       }
+      if (mod && event.key.toLowerCase() === 'c') {
+        event.preventDefault();
+        session.copySelectedClip();
+        return;
+      }
+      if (mod && event.key.toLowerCase() === 'v') {
+        event.preventDefault();
+        session.pasteClip();
+        return;
+      }
 
       if (event.code === 'Space') {
         event.preventDefault();

@@ -1,6 +1,6 @@
 import { useDraggable } from '@dnd-kit/core';
-import type { MediaAsset } from '@videostudio/core';
-import type { DragEvent, ReactElement } from 'react';
+import type { AssetKind, MediaAsset } from '@videostudio/core';
+import { useState, type DragEvent, type ReactElement } from 'react';
 import { useStore } from 'zustand';
 import { Button } from '@videostudio/ui';
 import { formatDuration, KIND_LABELS } from './format.js';
@@ -52,12 +52,17 @@ function MediaItem({
           {asset.durationUs === null ? '静态素材' : formatDuration(asset.durationUs)}
           {resolution ? ` · ${resolution}` : ''}
         </span>
-        {missing ? <span className="vs-status vs-status--warn">素材文件缺失：请重新导入</span> : null}
+        {missing ? <span className="vs-status vs-status--warn">素材文件缺失：请重新定位</span> : null}
       </div>
       <div className="vs-media__actions">
         <Button size="sm" onClick={() => session.addAssetToTimeline(asset.id)}>
           加到时间轴
         </Button>
+        {missing ? (
+          <Button size="sm" onClick={() => void session.relocateAsset(asset.id)}>
+            重新定位
+          </Button>
+        ) : null}
         <Button size="sm" variant="ghost" onClick={() => session.removeAsset(asset.id)}>
           移除
         </Button>
@@ -70,7 +75,15 @@ function MediaItem({
 export function MediaPanel({ session }: MediaPanelProps): ReactElement {
   const doc = useStore(session.store, (state) => state.doc);
   const sessionState = useStore(session.state);
+  const [query, setQuery] = useState('');
+  const [kindFilter, setKindFilter] = useState<'all' | AssetKind>('all');
   const missing = new Set(sessionState.missingAssetIds);
+  const normalizedQuery = query.trim().toLowerCase();
+  const assets = doc.assets.filter((asset) => {
+    if (kindFilter !== 'all' && asset.kind !== kindFilter) return false;
+    if (normalizedQuery === '') return true;
+    return asset.name.toLowerCase().includes(normalizedQuery);
+  });
 
   const handleDrop = (event: DragEvent<HTMLDivElement>): void => {
     event.preventDefault();
@@ -96,13 +109,38 @@ export function MediaPanel({ session }: MediaPanelProps): ReactElement {
       </div>
       <p className="vs-empty">支持视频 / 音频 / 图片，也可把文件拖到此处。</p>
 
+      {doc.assets.length > 0 ? (
+        <div className="vs-toolbar">
+          <input
+            className="vs-input"
+            placeholder="搜索素材名称"
+            aria-label="搜索素材"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          <select
+            className="vs-input"
+            aria-label="素材类型筛选"
+            value={kindFilter}
+            onChange={(event) => setKindFilter(event.target.value as 'all' | AssetKind)}
+          >
+            <option value="all">全部类型</option>
+            <option value="video">视频</option>
+            <option value="audio">音频</option>
+            <option value="image">图片</option>
+          </select>
+        </div>
+      ) : null}
+
       {sessionState.importError ? <pre className="vs-error">{sessionState.importError}</pre> : null}
 
       {doc.assets.length === 0 ? (
         <p className="vs-empty">素材库为空</p>
+      ) : assets.length === 0 ? (
+        <p className="vs-empty">没有匹配的素材</p>
       ) : (
         <ul className="vs-media__list">
-          {doc.assets.map((asset) => (
+          {assets.map((asset) => (
             <MediaItem
               key={asset.id}
               session={session}

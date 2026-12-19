@@ -24,6 +24,7 @@ export class MediaEngine {
   private readonly elements = new Map<string, AssetElement>();
   private readonly sourceNodes = new Map<string, MediaElementAudioSourceNode>();
   private readonly gainNodes = new Map<string, GainNode>();
+  private masterVolume = 1;
 
   private audioContext: AudioContext | null = null;
   private exportDestination: MediaStreamAudioDestinationNode | null = null;
@@ -220,6 +221,7 @@ export class MediaEngine {
     try {
       const node = this.audioContext.createMediaElementSource(element);
       const gain = this.audioContext.createGain();
+      gain.gain.value = this.masterVolume;
       node.connect(gain);
       gain.connect(this.audioContext.destination);
       if (this.exportDestination) gain.connect(this.exportDestination);
@@ -227,6 +229,14 @@ export class MediaEngine {
       this.gainNodes.set(assetId, gain);
     } catch {
       // 同一元素不能重复创建 source；失败时保留元素自身输出，不影响预览。
+    }
+  }
+
+  /** 预览主音量（0~1），不影响导出音量。 */
+  setMasterVolume(volume: number): void {
+    this.masterVolume = Math.min(1, Math.max(0, volume));
+    for (const gain of this.gainNodes.values()) {
+      gain.gain.value = this.masterVolume;
     }
   }
 

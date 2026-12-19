@@ -146,6 +146,29 @@ describe('渲染计划', () => {
     });
   });
 
+  it('效果按用户排序进入渲染计划', () => {
+    const doc = createProject();
+    const asset = withVideoAsset(doc);
+    const clip = createClip({
+      kind: 'media',
+      assetId: asset.id,
+      timelineStartUs: 0,
+      durationUs: 2_000_000,
+      effects: [
+        { id: 'eff_blur', effectType: 'blur', enabled: true, params: { value: 2 } },
+        { id: 'eff_bright', effectType: 'brightness', enabled: true, params: { value: 1.2 } },
+        { id: 'eff_temp', effectType: 'temperature', enabled: true, params: { value: 7000 } },
+      ],
+    });
+    activeSequence(doc).tracks[0]!.clips.push(clip);
+    const { plan } = buildRenderPlan(doc, presetOf(doc), 'out.mp4');
+    expect(plan.layers[0]!.effects.map((effect) => effect.effectType)).toEqual([
+      'blur',
+      'brightness',
+      'temperature',
+    ]);
+  });
+
   it('效果只导出启用项，转场生成淡入淡出时长', () => {
     const doc = createProject();
     const asset = withVideoAsset(doc);
@@ -186,7 +209,7 @@ describe('渲染计划', () => {
     expect(plan.audio[1]!.fadeInUs).toBe(400_000);
   });
 
-  it('非淡入淡出转场给出降级告警', () => {
+  it('擦除转场生成擦除时长，不再降级为淡入淡出', () => {
     const doc = createProject();
     const asset = withVideoAsset(doc);
     const sequence = activeSequence(doc);
@@ -212,8 +235,42 @@ describe('渲染计划', () => {
       toClipId: second.id,
       alignment: 'center',
     });
+    const { plan, warnings } = buildRenderPlan(doc, presetOf(doc), 'out.mp4');
+    expect(warnings).toEqual([]);
+    expect(plan.layers[0]!.wipeOutUs).toBe(200_000);
+    expect(plan.layers[0]!.fadeOutUs).toBe(0);
+    expect(plan.layers[1]!.wipeInUs).toBe(200_000);
+    expect(plan.layers[1]!.fadeInUs).toBe(0);
+  });
+
+  it('溶解转场明确告警并跳过', () => {
+    const doc = createProject();
+    const asset = withVideoAsset(doc);
+    const sequence = activeSequence(doc);
+    const first = createClip({
+      kind: 'media',
+      assetId: asset.id,
+      timelineStartUs: 0,
+      durationUs: 1_000_000,
+    });
+    const second = createClip({
+      kind: 'media',
+      assetId: asset.id,
+      timelineStartUs: 1_000_000,
+      durationUs: 1_000_000,
+    });
+    sequence.tracks[0]!.clips.push(first, second);
+    sequence.transitions.push({
+      id: 'trs_dissolve',
+      type: 'dissolve',
+      durationUs: 200_000,
+      params: {},
+      fromClipId: first.id,
+      toClipId: second.id,
+      alignment: 'center',
+    });
     const { warnings } = buildRenderPlan(doc, presetOf(doc), 'out.mp4');
-    expect(warnings.some((item) => item.includes('wipe'))).toBe(true);
+    expect(warnings.some((item) => item.includes('溶解'))).toBe(true);
   });
 
   it('素材缺失或引用悬空时跳过并告警', () => {

@@ -147,6 +147,44 @@ interface RemovedClipSnapshot {
   clip: Clip;
 }
 
+export type AssetRelocation = Pick<MediaAsset, 'name' | 'source' | 'durationUs' | 'probe'>;
+
+/** 重新定位缺失素材：保留素材 ID 与片段引用，只更新来源与探测信息。 */
+export function relocateAssetCommand(
+  doc: ProjectDoc,
+  assetId: string,
+  relocation: AssetRelocation,
+): Command {
+  const target = doc.assets.find((item) => item.id === assetId);
+  if (!target) throw new Error(`素材不存在：${assetId}`);
+  const previous: AssetRelocation & { missing: boolean } = {
+    name: target.name,
+    source: target.source,
+    durationUs: target.durationUs,
+    probe: target.probe,
+    missing: target.missing,
+  };
+
+  const applyValues = (
+    current: ProjectDoc,
+    values: AssetRelocation & { missing: boolean },
+  ): ProjectDoc => ({
+    ...current,
+    assets: current.assets.map((asset) => (asset.id === assetId ? { ...asset, ...values } : asset)),
+  });
+
+  return {
+    type: 'asset.relocate',
+    label: '重新定位素材',
+    apply(current) {
+      return applyValues(current, { ...relocation, missing: false });
+    },
+    revert(current) {
+      return applyValues(current, previous);
+    },
+  };
+}
+
 /**
  * 移除素材：同时移除引用它的片段（否则文档校验会因悬空引用失败）。
  * 撤销时按原序列 / 原索引位置逐个插回，保证文档逐字节恢复。

@@ -18,6 +18,7 @@ import {
   parseSrt,
   projectDurationUs,
   removeAssetCommand,
+  relocateAssetCommand,
   serializeProject,
   serializeSrt,
   type Clip,
@@ -57,6 +58,7 @@ import {
   type DefaultDirectories,
   type MediaProbeResult,
   type ModelEntry,
+  type PickedMediaFile,
   type PickedProjectFile,
   type RuntimeAdapter,
 } from '@videostudio/runtime';
@@ -97,6 +99,10 @@ export interface SessionState {
   cacheMessage: string | null;
   /** 素材真实缩略图（data URL，按 assetId 索引）。 */
   thumbnails: Record<string, string>;
+  /** 真实音频峰值（0~1，按 assetId 索引）。 */
+  waveforms: Record<string, number[]>;
+  /** 预览主音量（0~1），不影响导出。 */
+  previewVolume: number;
 }
 
 export interface EditorSession {
@@ -107,6 +113,9 @@ export interface EditorSession {
   readonly urls: ReadonlyMap<string, string>;
   attachPreviewCanvas(canvas: HTMLCanvasElement | null): void;
   seekTo(timeUs: Us): void;
+  stopPlayback(): void;
+  stepFrame(delta: number): void;
+  setPreviewVolume(volume: number): void;
   startPlayback(): void;
   pausePlayback(): void;
   togglePlayback(): void;
@@ -119,8 +128,12 @@ export interface EditorSession {
   importSrtFile(file: File): Promise<void>;
   exportSubtitles(): Promise<void>;
   addFadeTransition(clipId: string, durationUs: Us): void;
+  addWipeTransition(clipId: string, durationUs: Us): void;
   removeTransition(transitionId: string): void;
   removeAsset(assetId: string): void;
+  relocateAsset(assetId: string): Promise<void>;
+  copySelectedClip(): void;
+  pasteClip(): void;
   splitSelectedClip(): void;
   deleteSelectedClip(): void;
   saveProject(): Promise<void>;
@@ -204,6 +217,7 @@ export function createEditorSession({ store, runtime }: CreateSessionOptions): E
   let suppressDirty = false;
   let lastProgressAt = 0;
   let mp4Exporting = false;
+  let clipboard: { trackId: string; trackKind: TrackKind; clip: Clip } | null = null;
 
   const engine = new MediaEngine({
     getDoc: () => store.getState().doc,
@@ -234,6 +248,8 @@ export function createEditorSession({ store, runtime }: CreateSessionOptions): E
     modelEntries: [],
     cacheMessage: null,
     thumbnails: {},
+    waveforms: {},
+    previewVolume: 1,
   }));
 
   const setState = (patch: Partial<SessionState>): void => {
@@ -359,6 +375,28 @@ export function createEditorSession({ store, runtime }: CreateSessionOptions): E
     store.getState().setPlayhead(engine.currentTimeUs);
   }
 
+  function stopPlayback(): void {
+    engine.pause();
+    engine.seek(0);
+    store.getState().setPlaying(false);
+    store.getState().setPlayhead(0);
+  }
+
+  function stepFrame(delta: number): void {
+    pausePlayback();
+    const sequence = activeSequence(store.getState().doc);
+    const frameUs = (1_000_000 * sequence.frameRate.den) / sequence.frameRate.num;
+    const current = store.getState().playheadUs;
+    const next = Math.round(current / frameUs + delta) * frameUs;
+    seekTo(Math.max(0, Math.min(projectDurationUs(store.getState().doc), next)));
+  }
+
+  function setPreviewVolume(volume: number): void {
+    const value = Math.min(1, Math.max(0, volume));
+    setState({ previewVolume: value });
+    engine.setMasterVolume(value);
+  }
+
   async function importPickedFiles(
     picked: { name: string; path: string | null; url: string; probe?: MediaProbeResult | null }[],
   ): Promise<void> {
@@ -412,6 +450,24 @@ export function createEditorSession({ store, runtime }: CreateSessionOptions): E
                 level: 'warn',
                 scope: 'media',
                 message: '缩略图生成失败',
+                detail: { name: file.name, error: describeError(error) },
+              }),
+            );
+        }
+        if (file.path && runtime.capabilities.ffmpeg && probe?.audio) {
+          void runtime
+            .mediaWaveform(file.path, 800)
+            .then((peaks) => {
+              if (!peaks || peaks.length === 0) return;
+              setState({
+                waveforms: { ...sessionStore.getState().waveforms, [mediaAsset.id]: peaks },
+              });
+            })
+            .catch((error: unknown) =>
+              runtime.log({
+                level: 'warn',
+                scope: 'media',
+                message: '波形生成失败',
                 detail: { name: file.name, error: describeError(error) },
               }),
             );
@@ -647,7 +703,7 @@ export function createEditorSession({ store, runtime }: CreateSessionOptions): E
     }
   }
 
-  function addFadeTransition(clipId: string, durationUs: Us): void {
+  function addTransition(clipId: string, durationUs: Us, type: 'fade' | 'wipe'): void {
     const state = store.getState();
     const found = findClip(state.doc, clipId);
     if (!found) return;
@@ -669,11 +725,19 @@ export function createEditorSession({ store, runtime }: CreateSessionOptions): E
       return;
     }
     try {
-      state.dispatch(addTransitionCommand(state.doc, clip.id, next.id, { type: 'fade', durationUs }));
-      setState({ message: '已添加淡入淡出转场' });
+      state.dispatch(addTransitionCommand(state.doc, clip.id, next.id, { type, durationUs }));
+      setState({ message: type === 'wipe' ? '已添加擦除转场' : '已添加淡入淡出转场' });
     } catch (error) {
       setState({ message: `无法添加转场：${describeError(error)}` });
     }
+  }
+
+  function addFadeTransition(clipId: string, durationUs: Us): void {
+    addTransition(clipId, durationUs, 'fade');
+  }
+
+  function addWipeTransition(clipId: string, durationUs: Us): void {
+    addTransition(clipId, durationUs, 'wipe');
   }
 
   function removeTransition(transitionId: string): void {
@@ -694,6 +758,142 @@ export function createEditorSession({ store, runtime }: CreateSessionOptions): E
     if (url) runtime.releaseMediaUrl(url);
     urls.delete(assetId);
     setState({ missingAssetIds: computeMissing() });
+  }
+
+  async function relocateAsset(assetId: string): Promise<void> {
+    const doc = store.getState().doc;
+    const asset = findAsset(doc, assetId);
+    if (!asset) return;
+    let picked: PickedMediaFile[];
+    try {
+      picked = await runtime.pickMediaFiles();
+    } catch (error) {
+      setState({ message: `选择素材失败：${describeError(error)}` });
+      return;
+    }
+    if (picked.length === 0) return;
+    const file = picked[0]!;
+    const kind = inferAssetKind(file.name);
+    if (!kind || kind !== asset.kind) {
+      runtime.releaseMediaUrl(file.url);
+      setState({ message: `重新定位失败：文件类型与「${asset.name}」不一致` });
+      return;
+    }
+
+    try {
+      let probe: MediaProbe | null = file.probe ? toCoreProbe(file.probe) : null;
+      let durationUs = kind === 'image' ? null : (file.probe?.durationUs ?? null);
+      if (kind !== 'image' && (probe === null || durationUs === null || durationUs <= 0)) {
+        const fallback = await probeMediaUrl(file.url, kind, file.name);
+        probe = probe ?? fallback.probe;
+        if (durationUs === null || durationUs <= 0) durationUs = fallback.durationUs;
+      }
+      store.getState().dispatch(
+        relocateAssetCommand(store.getState().doc, assetId, {
+          name: asset.name,
+          source: {
+            type: 'file',
+            pathKind: file.path ? 'absolute' : 'relative',
+            path: file.path ?? file.name,
+          },
+          durationUs,
+          probe,
+        }),
+      );
+      const previousUrl = urls.get(assetId);
+      if (previousUrl) runtime.releaseMediaUrl(previousUrl);
+      urls.set(assetId, file.url);
+      setState({
+        missingAssetIds: computeMissing(),
+        message: `已重新定位素材「${asset.name}」：${file.name}`,
+        thumbnails: Object.fromEntries(
+          Object.entries(sessionStore.getState().thumbnails).filter(([id]) => id !== assetId),
+        ),
+      });
+
+      if (file.path && runtime.capabilities.ffmpeg) {
+        if (kind !== 'audio') {
+          const atUs = kind === 'image' ? 0 : Math.min(1_000_000, Math.floor((durationUs ?? 0) / 10));
+          void runtime
+            .mediaThumbnail(file.path, atUs, 160)
+            .then((dataUrl) => {
+              if (!dataUrl) return;
+              setState({
+                thumbnails: { ...sessionStore.getState().thumbnails, [assetId]: dataUrl },
+              });
+            })
+            .catch(() => undefined);
+        }
+        if (probe?.audio) {
+          void runtime
+            .mediaWaveform(file.path, 800)
+            .then((peaks) => {
+              if (!peaks || peaks.length === 0) return;
+              setState({
+                waveforms: { ...sessionStore.getState().waveforms, [assetId]: peaks },
+              });
+            })
+            .catch(() => undefined);
+        }
+      }
+    } catch (error) {
+      runtime.releaseMediaUrl(file.url);
+      setState({ message: `重新定位失败：${describeError(error)}` });
+    }
+  }
+
+  function copySelectedClip(): void {
+    const state = store.getState();
+    const clipId = state.selection.clipId;
+    if (!clipId) {
+      setState({ message: '请先选中要复制的片段' });
+      return;
+    }
+    const found = findClip(state.doc, clipId);
+    if (!found) return;
+    clipboard = {
+      trackId: found.track.id,
+      trackKind: found.track.kind,
+      clip: structuredClone(found.clip),
+    };
+    setState({ message: `已复制片段「${found.clip.label}」` });
+  }
+
+  function pasteClip(): void {
+    if (!clipboard) {
+      setState({ message: '剪贴板为空，请先复制片段' });
+      return;
+    }
+    const doc = store.getState().doc;
+    const sequence = activeSequence(doc);
+    let track = sequence.tracks.find((item) => item.id === clipboard!.trackId) ?? null;
+    if (!track) {
+      track = sequence.tracks.find((item) => item.kind === clipboard!.trackKind) ?? null;
+    }
+    if (!track) {
+      setState({ message: '原片段所在轨道已不存在，无法粘贴' });
+      return;
+    }
+    if (track.locked) {
+      setState({ message: `轨道「${track.name}」已锁定，无法粘贴` });
+      return;
+    }
+    const durationUs = clipboard.clip.durationUs;
+    const start = nextFreeStart(track, store.getState().playheadUs, durationUs);
+    const clip = createClip({
+      ...structuredClone(clipboard.clip),
+      id: newId('clp'),
+      timelineStartUs: start,
+      label: `${clipboard.clip.label} 副本`,
+    });
+    try {
+      store.getState().dispatch(addClipCommand(track.id, clip));
+    } catch (error) {
+      setState({ message: `无法粘贴：${describeError(error)}` });
+      return;
+    }
+    store.getState().select({ trackId: track.id, clipId: clip.id });
+    setState({ message: `已粘贴片段「${clip.label}」` });
   }
 
   function splitSelectedClip(): void {
@@ -860,7 +1060,7 @@ export function createEditorSession({ store, runtime }: CreateSessionOptions): E
   }
 
   async function openProject(): Promise<void> {
-    let picked;
+    let picked: PickedProjectFile | null;
     try {
       picked = await runtime.pickProjectFile();
     } catch (error) {
@@ -1333,6 +1533,9 @@ export function createEditorSession({ store, runtime }: CreateSessionOptions): E
       previewCanvas = canvas;
     },
     seekTo,
+    stopPlayback,
+    stepFrame,
+    setPreviewVolume,
     startPlayback,
     pausePlayback,
     togglePlayback() {
@@ -1357,8 +1560,12 @@ export function createEditorSession({ store, runtime }: CreateSessionOptions): E
     importSrtFile,
     exportSubtitles,
     addFadeTransition,
+    addWipeTransition,
     removeTransition,
     removeAsset,
+    relocateAsset,
+    copySelectedClip,
+    pasteClip,
     splitSelectedClip,
     deleteSelectedClip,
     saveProject,

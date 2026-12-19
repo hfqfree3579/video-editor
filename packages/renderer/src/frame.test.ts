@@ -46,6 +46,47 @@ describe('CompositionFrame 求值', () => {
     expect(evaluateFrame(doc, SEC / 2).layers).toHaveLength(0);
   });
 
+  it('独奏轨存在时预览只保留独奏轨，与导出计划口径一致', () => {
+    const doc = createProject();
+    const sequence = activeSequence(doc);
+    sequence.tracks[0]!.clips.push(
+      createClip({ timelineStartUs: 0, durationUs: SEC, kind: 'solid', color: '#111111' }),
+    );
+    sequence.tracks.push({
+      ...sequence.tracks[0]!,
+      id: 'trk_solo',
+      index: 2,
+      solo: true,
+      clips: [createClip({ timelineStartUs: 0, durationUs: SEC, kind: 'solid', color: '#222222' })],
+    });
+    const frame = evaluateFrame(doc, SEC / 2);
+    expect(frame.layers.map((layer) => layer.color)).toEqual(['#222222']);
+  });
+
+  it('擦除转场在入点展开、出点收缩，并保持不透明度不变', () => {
+    const doc = createProject();
+    const sequence = activeSequence(doc);
+    const first = createClip({ timelineStartUs: 0, durationUs: SEC, kind: 'solid' });
+    const second = createClip({ timelineStartUs: SEC, durationUs: SEC, kind: 'solid' });
+    sequence.tracks[0]!.clips.push(first, second);
+    sequence.transitions.push({
+      id: 'trs_wipe',
+      type: 'wipe',
+      durationUs: 200_000,
+      params: {},
+      fromClipId: first.id,
+      toClipId: second.id,
+      alignment: 'center',
+    });
+
+    const before = evaluateFrame(doc, 950_000).layers[0]!;
+    expect(before.wipeOut).toBeCloseTo(0.25);
+    expect(before.opacity).toBe(1);
+    const after = evaluateFrame(doc, 1_100_000).layers[0]!;
+    expect(after.wipeIn).toBeCloseTo(0.5);
+    expect(after.opacity).toBe(1);
+  });
+
   it('音频层音量 = 片段音量 × 轨道增益，并传递静音状态', () => {
     const doc = createProject();
     const asset = createMediaAsset({

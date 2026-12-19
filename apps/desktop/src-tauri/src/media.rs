@@ -476,6 +476,11 @@ pub struct RenderLayer {
     pub fade_in_us: i64,
     #[serde(default)]
     pub fade_out_us: i64,
+    /// 擦除转场时长（微秒），0 表示无。
+    #[serde(default)]
+    pub wipe_in_us: i64,
+    #[serde(default)]
+    pub wipe_out_us: i64,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -653,15 +658,31 @@ impl Drop for TempFiles {
 }
 
 fn effects_filter(effects: &[RenderEffect], plan: &RenderPlan) -> String {
-    let mut brightness = 0.0f64;
-    let mut contrast = 1.0f64;
-    let mut saturation = 1.0f64;
+    // 按用户排序逐个追加滤镜，保证预览与导出的效果顺序一致。
     let mut parts: Vec<String> = Vec::new();
     for effect in effects {
         match effect.effect_type.as_str() {
-            "brightness" => brightness += effect_number(&effect.params, "value", 1.0) - 1.0,
-            "contrast" => contrast *= effect_number(&effect.params, "value", 1.0),
-            "saturation" => saturation *= effect_number(&effect.params, "value", 1.0),
+            "brightness" => {
+                let value = effect_number(&effect.params, "value", 1.0) - 1.0;
+                if value.abs() > 0.0001 {
+                    parts.push(format!("hue=b={:.4}", value.clamp(-1.0, 1.0)));
+                }
+            }
+            "contrast" => {
+                let contrast = effect_number(&effect.params, "value", 1.0);
+                if (contrast - 1.0).abs() > 0.0001 {
+                    // 用围绕 0.5 中灰的线性曲线实现对比度；LGPL 构建不含 eq。
+                    let low = (0.5 - 0.5 * contrast).clamp(0.0, 1.0);
+                    let high = (0.5 + 0.5 * contrast).clamp(0.0, 1.0);
+                    parts.push(format!("curves=all='0/{low:.4} 0.5/0.5 1/{high:.4}'"));
+                }
+            }
+            "saturation" => {
+                let value = effect_number(&effect.params, "value", 1.0);
+                if (value - 1.0).abs() > 0.0001 {
+                    parts.push(format!("hue=s={:.4}", value.clamp(0.0, 4.0)));
+                }
+            }
             "temperature" => {
                 let kelvin = effect_number(&effect.params, "value", 6500.0).clamp(1_000.0, 40_000.0);
                 parts.push(format!("colortemperature=temperature={kelvin:.0}"));
@@ -685,26 +706,6 @@ fn effects_filter(effects: &[RenderEffect], plan: &RenderPlan) -> String {
             }
             _ => {}
         }
-    }
-    if (brightness).abs() > 0.0001 || (saturation - 1.0).abs() > 0.0001 {
-        // LGPL 构建不含 eq，用 hue 的亮度/饱和度参数实现。
-        parts.insert(
-            0,
-            format!(
-                "hue=b={:.4}:s={:.4}",
-                brightness.clamp(-1.0, 1.0),
-                saturation.clamp(0.0, 4.0)
-            ),
-        );
-    }
-    if (contrast - 1.0).abs() > 0.0001 {
-        // 用围绕 0.5 中灰的线性曲线实现对比度。
-        let low = (0.5 - 0.5 * contrast).clamp(0.0, 1.0);
-        let high = (0.5 + 0.5 * contrast).clamp(0.0, 1.0);
-        parts.insert(
-            0,
-            format!("curves=all='0/{low:.4} 0.5/0.5 1/{high:.4}'"),
-        );
     }
     parts.join(",")
 }
@@ -834,7 +835,41 @@ fn visual_filters(layer: &RenderLayer, plan: &RenderPlan) -> Result<String, Stri
             layer.fade_out_us as f64 / 1_000_000.0
         ));
     }
+    if let Some(wipe) = wipe_filter(layer) {
+        parts.push(wipe);
+    }
     Ok(parts.join(","))
+}
+
+fn wipe_filter(layer: &RenderLayer) -> Option<String> {
+    if layer.wipe_in_us <= 0 && layer.wipe_out_us <= 0 {
+        return None;
+    }
+    let duration = layer.duration_us as f64 / 1_000_000.0;
+    let wipe_in = layer.wipe_in_us as f64 / 1_000_000.0;
+    let wipe_out = layer.wipe_out_us as f64 / 1_000_000.0;
+    let full = "alpha(X,Y)";
+    let reveal_in = if layer.wipe_in_us > 0 {
+        format!("if(lt(X,W*T/{wipe_in:.6}),{full},0)")
+    } else {
+        full.to_string()
+    };
+    let reveal_out = if layer.wipe_out_us > 0 {
+        format!(
+            "if(gt(T,{:.6}),if(lt(X,W*({duration:.6}-T)/{wipe_out:.6}),{full},0),{full})",
+            (duration - wipe_out).max(0.0)
+        )
+    } else {
+        full.to_string()
+    };
+    let expression = if layer.wipe_in_us > 0 {
+        format!("if(lt(T,{wipe_in:.6}),{reveal_in},{reveal_out})")
+    } else {
+        reveal_out
+    };
+    Some(format!(
+        "geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='{expression}'"
+    ))
 }
 
 fn encoder_candidates(plan: &RenderPlan) -> Result<Vec<&'static str>, String> {
@@ -938,6 +973,9 @@ fn build_args(plan: &RenderPlan, encoder: &str) -> Result<(Vec<String>, Vec<Path
                         layer.fade_out_us as f64 / 1_000_000.0
                     ));
                 }
+                if let Some(wipe) = wipe_filter(layer) {
+                    solid_chain.push_str(&format!(",{wipe}"));
+                }
                 graph.push(format!(
                     "{solid_chain},setpts=PTS-STARTPTS+{start}/TB[{label}]"
                 ));
@@ -960,6 +998,9 @@ fn build_args(plan: &RenderPlan, encoder: &str) -> Result<(Vec<String>, Vec<Path
                         ",fade=t=out:st={fade_start:.6}:d={:.6}:alpha=1",
                         layer.fade_out_us as f64 / 1_000_000.0
                     ));
+                }
+                if let Some(wipe) = wipe_filter(layer) {
+                    text_chain.push_str(&format!(",{wipe}"));
                 }
                 graph.push(format!(
                     "{text_chain},setpts=PTS-STARTPTS+{start}/TB[{label}]"
@@ -1322,6 +1363,8 @@ mod tests {
                 effects: Vec::new(),
                 fade_in_us: 0,
                 fade_out_us: 0,
+                wipe_in_us: 0,
+                wipe_out_us: 0,
             }],
             audio: vec![RenderAudio {
                 path: input.to_string(),
@@ -1410,6 +1453,8 @@ mod tests {
             effects: Vec::new(),
             fade_in_us: 0,
             fade_out_us: 0,
+            wipe_in_us: 200_000,
+            wipe_out_us: 0,
         });
 
         let (args, temp_files) = build_args(&plan, "h264_mf").expect("args");
@@ -1421,6 +1466,8 @@ mod tests {
         assert!(joined.contains("hue=b="));
         assert!(joined.contains("fade=t=in:st=0:d=0.200000:alpha=1"));
         assert!(joined.contains("afade=t=out:st=1.700000:d=0.300000"));
+        assert!(joined.contains("geq="));
+        assert!(joined.contains("W*T/0.200000"));
         let guard = TempFiles(temp_files.clone());
         drop(guard);
         assert!(temp_files.iter().all(|path| !path.exists()));
@@ -1487,6 +1534,8 @@ mod tests {
             effects: Vec::new(),
             fade_in_us: 0,
             fade_out_us: 0,
+            wipe_in_us: 0,
+            wipe_out_us: 0,
         });
         plan.layers.push(RenderLayer {
             kind: "image".into(),
@@ -1516,6 +1565,8 @@ mod tests {
             effects: Vec::new(),
             fade_in_us: 0,
             fade_out_us: 0,
+            wipe_in_us: 0,
+            wipe_out_us: 0,
         });
 
         let state = ExportState::default();
@@ -1552,6 +1603,7 @@ mod tests {
         let output = dir.join("text.mp4");
         let output_text = output.to_string_lossy().to_string();
         let mut plan = base_plan(&source_text, &output_text);
+        plan.layers[0].wipe_out_us = 300_000;
         plan.layers[0].effects = vec![
             RenderEffect {
                 effect_type: "brightness".into(),
@@ -1618,6 +1670,8 @@ mod tests {
             effects: Vec::new(),
             fade_in_us: 300_000,
             fade_out_us: 300_000,
+            wipe_in_us: 300_000,
+            wipe_out_us: 0,
         });
         let state = ExportState::default();
         run_ffmpeg_with(&ffmpeg, &plan, "h264_mf", &state, |_| {}).expect("文字层导出失败");

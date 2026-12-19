@@ -4,6 +4,7 @@ import {
   addTrackCommand,
   removeAssetCommand,
   removeTrackCommand,
+  relocateAssetCommand,
   renameProjectCommand,
   setTrackStateCommand,
 } from './commands.js';
@@ -207,6 +208,31 @@ describe('命令系统', () => {
     expect(removed.assets).toHaveLength(0);
     expect(activeSequence(removed).tracks[0]!.clips).toHaveLength(1);
     expect(command.revert(removed)).toEqual(imported);
+  });
+
+  it('重新定位素材保留 ID 与片段引用，可撤销', () => {
+    const doc = createProject();
+    const asset = createMediaAsset({
+      kind: 'video',
+      name: 'a.mp4',
+      path: 'a.mp4',
+      durationUs: 2_000_000,
+      probe: null,
+    });
+    const imported = addAssetCommand(asset).apply(doc);
+    const command = relocateAssetCommand(imported, asset.id, {
+      name: 'a.mp4',
+      source: { type: 'file', pathKind: 'absolute', path: 'D:/media/a.mp4' },
+      durationUs: 3_000_000,
+      probe: null,
+    });
+    const relocated = command.apply(imported);
+    const next = relocated.assets[0]!;
+    expect(next.id).toBe(asset.id);
+    expect(next.source.path).toBe('D:/media/a.mp4');
+    expect(next.durationUs).toBe(3_000_000);
+    expect(next.missing).toBe(false);
+    expect(command.revert(relocated).assets[0]).toEqual(imported.assets[0]);
   });
 });
 

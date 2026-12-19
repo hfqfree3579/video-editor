@@ -6,6 +6,7 @@ import {
   formatTimecode,
   projectDurationUs,
   removeTrackCommand,
+  setTrackStateCommand,
   snapToFrame,
   type Clip,
   type ProjectDoc,
@@ -83,6 +84,26 @@ export interface TimelinePanelProps {
 }
 
 /** 可放置轨道：dnd-kit 拖拽素材时高亮并接收落点。 */
+/** 将 FFmpeg 峰值降采样为对称波形路径，避免长片段渲染过多节点。 */
+function waveformPath(peaks: number[]): string {
+  const count = Math.min(160, peaks.length);
+  if (count === 0) return '';
+  const top: string[] = [];
+  const bottom: string[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const start = Math.floor((index / count) * peaks.length);
+    const end = Math.max(start + 1, Math.floor(((index + 1) / count) * peaks.length));
+    let peak = 0;
+    for (let cursor = start; cursor < end; cursor += 1) {
+      peak = Math.max(peak, Math.min(1, Math.max(0, peaks[cursor] ?? 0)));
+    }
+    const x = count === 1 ? 0 : (index / (count - 1)) * 100;
+    top.push(`${x.toFixed(2)},${(10 - peak * 9).toFixed(2)}`);
+    bottom.unshift(`${x.toFixed(2)},${(10 + peak * 9).toFixed(2)}`);
+  }
+  return `M0,10 L${top.join(' L')} L100,10 L${bottom.join(' L')} Z`;
+}
+
 function TrackLane({
   track,
   width,
@@ -101,7 +122,7 @@ function TrackLane({
   return (
     <div
       ref={setNodeRef}
-      className={`vs-track__lane${isOver ? ' is-drop-target' : ''}`}
+      className={`vs-track__lane${isOver ? ' is-drop-target' : ''}${track.locked ? ' is-locked' : ''}`}
       style={{ width }}
       onPointerDown={onSeek}
       data-track-lane={track.id}
@@ -114,6 +135,7 @@ function TrackLane({
 /** 时间轴：轨道头 + 片段拖拽/裁剪 + 播放头 + 缩放与吸附。 */
 export function TimelinePanel({ session }: TimelinePanelProps): ReactElement {
   const store = session.store;
+  const waveforms = useStore(session.state, (state) => state.waveforms);
   const doc = useStore(store, (state) => state.doc);
   const sequence = activeSequence(doc);
   const zoom = useStore(store, (state) => state.zoom);
@@ -150,6 +172,11 @@ export function TimelinePanel({ session }: TimelinePanelProps): ReactElement {
   ): void => {
     event.preventDefault();
     event.stopPropagation();
+    const track = activeSequence(store.getState().doc).tracks.find((item) => item.id === trackId);
+    if (track?.locked) {
+      session.state.setState({ message: `轨道「${track.name}」已锁定，请先解锁` });
+      return;
+    }
     store.getState().select({ trackId, clipId: clip.id });
 
     const original = clip;
@@ -229,6 +256,12 @@ export function TimelinePanel({ session }: TimelinePanelProps): ReactElement {
         <span className="vs-mono">{formatTimecode(playheadUs, sequence.frameRate)}</span>
         <Button onClick={() => session.splitSelectedClip()}>在播放头分割</Button>
         <Button onClick={() => session.deleteSelectedClip()}>删除片段</Button>
+        <Button variant="ghost" onClick={() => session.copySelectedClip()}>
+          复制片段
+        </Button>
+        <Button variant="ghost" onClick={() => session.pasteClip()}>
+          粘贴片段
+        </Button>
         <Button variant="ghost" onClick={() => store.getState().dispatch(addTrackCommand('video'))}>
           添加视频轨
         </Button>
@@ -295,7 +328,43 @@ export function TimelinePanel({ session }: TimelinePanelProps): ReactElement {
                       store.getState().dispatch(setTrackMutedCommand(doc, track.id, !track.muted))
                     }
                   >
-                    {track.muted ? '已静音' : '静音'}
+                    {track.muted ? '取消静音' : '静音'}
+                  </button>
+                  <button
+                    type="button"
+                    className="vs-mini-btn"
+                    aria-label={`切换独奏 ${track.name}`}
+                    onClick={() =>
+                      store
+                        .getState()
+                        .dispatch(setTrackStateCommand(doc, track.id, { solo: !track.solo }))
+                    }
+                  >
+                    {track.solo ? '取消独奏' : '独奏'}
+                  </button>
+                  <button
+                    type="button"
+                    className="vs-mini-btn"
+                    aria-label={`切换隐藏 ${track.name}`}
+                    onClick={() =>
+                      store
+                        .getState()
+                        .dispatch(setTrackStateCommand(doc, track.id, { hidden: !track.hidden }))
+                    }
+                  >
+                    {track.hidden ? '显示' : '隐藏'}
+                  </button>
+                  <button
+                    type="button"
+                    className="vs-mini-btn"
+                    aria-label={`切换锁定 ${track.name}`}
+                    onClick={() =>
+                      store
+                        .getState()
+                        .dispatch(setTrackStateCommand(doc, track.id, { locked: !track.locked }))
+                    }
+                  >
+                    {track.locked ? '解锁' : '锁定'}
                   </button>
                   <button
                     type="button"
@@ -343,6 +412,16 @@ export function TimelinePanel({ session }: TimelinePanelProps): ReactElement {
                           ? (clip.subtitle?.text.split('\n')[0] ?? clip.label)
                           : clip.label}
                       </span>
+                      {clip.assetId && waveforms[clip.assetId] ? (
+                        <svg
+                          className="vs-clip__wave"
+                          viewBox="0 0 100 20"
+                          preserveAspectRatio="none"
+                          aria-hidden="true"
+                        >
+                          <path d={waveformPath(waveforms[clip.assetId]!)} />
+                        </svg>
+                      ) : null}
                       {sequence.transitions
                         .filter((transition) => transition.fromClipId === clip.id)
                         .map((transition) => (

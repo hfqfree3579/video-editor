@@ -90,6 +90,7 @@ export function InspectorPanel({ session, detailed = false }: InspectorPanelProp
   const [textDraft, setTextDraft] = useState('');
   const [effectType, setEffectType] = useState('brightness');
   const [transitionSeconds, setTransitionSeconds] = useState('0.5');
+  const [transitionType, setTransitionType] = useState<'fade' | 'wipe'>('fade');
   const [error, setError] = useState<string | null>(null);
 
   const clipId = clip?.id ?? null;
@@ -486,7 +487,7 @@ export function InspectorPanel({ session, detailed = false }: InspectorPanelProp
                 <p className="vs-empty">尚未添加效果；效果会同时进入预览与导出。</p>
               ) : (
                 <div className="vs-effect-list">
-                  {clip.effects.map((effect) => {
+                  {clip.effects.map((effect, index) => {
                     const meta = EFFECT_CATALOG[effect.effectType];
                     if (!meta) return null;
                     return (
@@ -533,19 +534,53 @@ export function InspectorPanel({ session, detailed = false }: InspectorPanelProp
                             </label>
                           );
                         })}
-                        <Button
-                          variant="ghost"
-                          onClick={() =>
-                            patchClip(
-                              {
-                                effects: clip.effects.filter((entry) => entry.id !== effect.id),
-                              },
-                              `删除${meta.label}效果`,
-                            )
-                          }
-                        >
-                          删除
-                        </Button>
+                        <div className="vs-toolbar">
+                          <Button
+                            variant="ghost"
+                            disabled={index === 0}
+                            aria-label={`上移${meta.label}效果`}
+                            onClick={() => {
+                              if (index === 0) return;
+                              const effects = [...clip.effects];
+                              [effects[index - 1], effects[index]] = [
+                                effects[index]!,
+                                effects[index - 1]!,
+                              ];
+                              patchClip({ effects }, '调整效果顺序');
+                            }}
+                          >
+                            上移
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            disabled={index === clip.effects.length - 1}
+                            aria-label={`下移${meta.label}效果`}
+                            onClick={() => {
+                              if (index === clip.effects.length - 1) return;
+                              const effects = [...clip.effects];
+                              [effects[index], effects[index + 1]] = [
+                                effects[index + 1]!,
+                                effects[index]!,
+                              ];
+                              patchClip({ effects }, '调整效果顺序');
+                            }}
+                          >
+                            下移
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            onClick={() =>
+                              patchClip(
+                                {
+                                  effects: clip.effects.filter((entry) => entry.id !== effect.id),
+                                },
+                                `删除${meta.label}效果`,
+                              )
+                            }
+                          >
+                            删除
+                          </Button>
+                        </div>
                       </div>
                     );
                   })}
@@ -560,7 +595,12 @@ export function InspectorPanel({ session, detailed = false }: InspectorPanelProp
               clipTransitions.map((transition) => (
                 <div key={transition.id} className="vs-toolbar">
                   <span className="vs-empty">
-                    淡入淡出 {(transition.durationUs / 1_000_000).toFixed(2)} 秒
+                    {transition.type === 'wipe'
+                      ? '擦除'
+                      : transition.type === 'fade'
+                        ? '淡入淡出'
+                        : transition.type}{' '}
+                    {(transition.durationUs / 1_000_000).toFixed(2)} 秒
                   </span>
                   <Button variant="ghost" onClick={() => session.removeTransition(transition.id)}>
                     删除转场
@@ -574,6 +614,18 @@ export function InspectorPanel({ session, detailed = false }: InspectorPanelProp
                   : '右侧没有紧贴的片段，无法添加转场。'}
               </p>
             )}
+            <label className="vs-field">
+              转场类型
+              <select
+                className="vs-input"
+                aria-label="转场类型"
+                value={transitionType}
+                onChange={(event) => setTransitionType(event.target.value as 'fade' | 'wipe')}
+              >
+                <option value="fade">淡入淡出</option>
+                <option value="wipe">擦除（从左到右）</option>
+              </select>
+            </label>
             <label className="vs-field">
               转场时长（秒）
               <input
@@ -592,10 +644,12 @@ export function InspectorPanel({ session, detailed = false }: InspectorPanelProp
                   return;
                 }
                 setError(null);
-                session.addFadeTransition(clip.id, Math.round(seconds * 1_000_000));
+                const durationUs = Math.round(seconds * 1_000_000);
+                if (transitionType === 'wipe') session.addWipeTransition(clip.id, durationUs);
+                else session.addFadeTransition(clip.id, durationUs);
               }}
             >
-              添加淡入淡出
+              添加{transitionType === 'wipe' ? '擦除' : '淡入淡出'}转场
             </Button>
           </div>
 

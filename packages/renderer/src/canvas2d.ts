@@ -107,6 +107,14 @@ function drawTemperature(ctx: CanvasRenderingContext2D, layer: FrameLayer, place
   ctx.restore();
 }
 
+function clipForWipe(ctx: CanvasRenderingContext2D, layer: FrameLayer, frame: CompositionFrame): void {
+  const fraction = Math.min(layer.wipeIn, layer.wipeOut);
+  if (fraction >= 0.999) return;
+  ctx.beginPath();
+  ctx.rect(0, 0, frame.width * Math.max(0, fraction), frame.height);
+  ctx.clip();
+}
+
 function drawMediaLayer(
   ctx: CanvasRenderingContext2D,
   layer: FrameLayer,
@@ -120,6 +128,7 @@ function drawMediaLayer(
   const placement = computePlacement(layer, frame.width, frame.height, resolved.width, resolved.height);
 
   ctx.save();
+  clipForWipe(ctx, layer, frame);
   ctx.globalAlpha = layer.opacity;
   ctx.translate(placement.centerX, placement.centerY);
   if (placement.rotationDeg !== 0) {
@@ -148,6 +157,7 @@ function drawTextLayer(ctx: CanvasRenderingContext2D, layer: FrameLayer, frame: 
   const lines = text.content.split('\n');
 
   ctx.save();
+  clipForWipe(ctx, layer, frame);
   ctx.globalAlpha = layer.opacity;
   ctx.font = `${text.fontWeight} ${fontSize}px "${text.fontFamily}", sans-serif`;
   ctx.textAlign = text.align;
@@ -206,6 +216,7 @@ export function drawFrame(
     }
     if (layer.kind === 'solid') {
       ctx.save();
+      clipForWipe(ctx, layer, frame);
       ctx.globalAlpha = layer.opacity;
       ctx.fillStyle = layer.color ?? '#000000';
       ctx.fillRect(0, 0, frame.width, frame.height);

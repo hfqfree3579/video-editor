@@ -74,6 +74,8 @@ function effectsFor(clip: Clip): RenderEffect[] {
 interface FadeSpan {
   fadeInUs: number;
   fadeOutUs: number;
+  wipeInUs: number;
+  wipeOutUs: number;
 }
 
 function fadesFor(
@@ -84,12 +86,23 @@ function fadesFor(
 ): FadeSpan {
   let fadeInUs = 0;
   let fadeOutUs = 0;
+  let wipeInUs = 0;
+  let wipeOutUs = 0;
   for (const transition of transitions) {
-    if (transition.toClipId === clip.id || transition.fromClipId === clip.id) {
-      if (transition.type !== 'fade' && !reported.has(transition.id)) {
-        reported.add(transition.id);
-        warnings.push(`转场类型 ${transition.type} 暂未进入导出，已按淡入淡出处理`);
+    if (transition.toClipId !== clip.id && transition.fromClipId !== clip.id) continue;
+    if (transition.type === 'dissolve' && !reported.has(transition.id)) {
+      reported.add(transition.id);
+      warnings.push('溶解转场暂未实现，已跳过；请改用淡入淡出或擦除');
+      continue;
+    }
+    if (transition.type === 'wipe') {
+      if (transition.toClipId === clip.id) {
+        wipeInUs = Math.min(transition.durationUs, clip.durationUs);
       }
+      if (transition.fromClipId === clip.id) {
+        wipeOutUs = Math.min(transition.durationUs, clip.durationUs);
+      }
+      continue;
     }
     if (transition.type !== 'fade') continue;
     if (transition.toClipId === clip.id) {
@@ -99,7 +112,7 @@ function fadesFor(
       fadeOutUs = Math.min(transition.durationUs, clip.durationUs);
     }
   }
-  return { fadeInUs, fadeOutUs };
+  return { fadeInUs, fadeOutUs, wipeInUs, wipeOutUs };
 }
 
 function layerFor(
@@ -187,7 +200,8 @@ export function buildRenderPlan(
 
   for (const track of tracks) {
     if (hasSolo && !track.solo) continue;
-    if (track.hidden) continue;
+    // 隐藏只影响画面；音频是否导出由轨道静音/片段音量决定，与预览口径一致。
+    if (track.hidden && track.kind !== 'audio') continue;
     if (track.muted && track.kind === 'audio') continue;
     const clips = [...track.clips].sort(
       (a, b) => a.timelineStartUs - b.timelineStartUs || a.layerOrder - b.layerOrder,

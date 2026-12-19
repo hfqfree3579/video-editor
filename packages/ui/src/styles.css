@@ -411,6 +411,26 @@ body {
   display: block;
 }
 
+.vs-preview__stage.is-actual {
+  place-items: start;
+  overflow: auto;
+}
+
+.vs-preview__canvas.is-actual {
+  max-width: none;
+  max-height: none;
+}
+
+.vs-preview__volume {
+  flex: 0 1 180px;
+  align-items: center;
+}
+
+.vs-preview__volume input[type='range'] {
+  flex: 1;
+  min-width: 60px;
+}
+
 .vs-preview__controls {
   justify-content: flex-start;
 }
@@ -517,7 +537,29 @@ body {
 
 .vs-track__actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
+}
+
+.vs-track__lane.is-locked .vs-clip {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.vs-clip__wave {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  bottom: 2px;
+  width: calc(100% - 8px);
+  height: 58%;
+  color: currentColor;
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.vs-clip__wave path {
+  fill: currentColor;
 }
 
 .vs-mini-btn {
@@ -625,6 +667,8 @@ body {
   text-overflow: ellipsis;
   white-space: nowrap;
   pointer-events: none;
+  position: relative;
+  z-index: 1;
 }
 
 .vs-clip__handle {

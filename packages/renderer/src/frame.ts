@@ -34,6 +34,9 @@ export interface FrameLayer {
   effects: EffectInstance[];
   /** 叠加转场后的有效不透明度（0~1）。 */
   opacity: number;
+  /** 擦除转场可见比例（0~1，1 表示完全显示）。 */
+  wipeIn: number;
+  wipeOut: number;
 }
 
 export interface AudioLayer {
@@ -124,13 +127,38 @@ function transitionFactor(transitions: readonly Transition[], clip: Clip, timeUs
   return Math.min(1, Math.max(0, factor));
 }
 
+/** 擦除转场：入点从左向右展开，出点在结束前向右收缩；无需额外素材把手。 */
+function wipeReveal(
+  transitions: readonly Transition[],
+  clip: Clip,
+  timeUs: Us,
+): { wipeIn: number; wipeOut: number } {
+  let wipeIn = 1;
+  let wipeOut = 1;
+  for (const transition of transitions) {
+    if (transition.type !== 'wipe') continue;
+    if (transition.toClipId === clip.id) {
+      const elapsed = timeUs - clip.timelineStartUs;
+      wipeIn = Math.min(wipeIn, Math.max(0, Math.min(1, elapsed / transition.durationUs)));
+    }
+    if (transition.fromClipId === clip.id) {
+      const remaining = clip.timelineStartUs + clip.durationUs - timeUs;
+      wipeOut = Math.min(wipeOut, Math.max(0, Math.min(1, remaining / transition.durationUs)));
+    }
+  }
+  return { wipeIn, wipeOut };
+}
+
 export function evaluateFrame(doc: ProjectDoc, timeUs: Us): CompositionFrame {
   const sequence = activeSequence(doc);
   const layers: FrameLayer[] = [];
   const audio: AudioLayer[] = [];
   const tracks = [...sequence.tracks].sort((a, b) => a.index - b.index);
+  const hasSolo = tracks.some((track) => track.solo);
 
   for (const track of tracks) {
+    // 独奏口径与导出计划保持一致：存在独奏轨时，其余轨道完全不参与预览。
+    if (hasSolo && !track.solo) continue;
     if (track.kind !== 'audio' && track.hidden) continue;
     const clips = [...track.clips].sort(
       (a, b) => a.timelineStartUs - b.timelineStartUs || a.layerOrder - b.layerOrder,
@@ -162,6 +190,7 @@ export function evaluateFrame(doc: ProjectDoc, timeUs: Us): CompositionFrame {
           transform: clip.transform,
           fit: clip.fit,
           opacity: clip.transform.opacity * transitionFactor(sequence.transitions, clip, timeUs),
+          ...wipeReveal(sequence.transitions, clip, timeUs),
           sourceTimeUs,
           text: clip.kind === 'subtitle' ? subtitleText(clip) : clip.text,
           color: clip.color,

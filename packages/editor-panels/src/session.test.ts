@@ -6,6 +6,7 @@ import {
   createMediaAsset,
   createProject,
   parseProject,
+  setTrackStateCommand,
   type ProjectDoc,
 } from '@videostudio/core';
 import { addClipCommand } from '@videostudio/timeline';
@@ -72,6 +73,42 @@ afterEach(() => {
 });
 
 describe('编辑器会话', () => {
+  it('复制粘贴片段：粘贴到播放头且避开已有片段，并选中副本', () => {
+    const session = createSession();
+    const assetId = addVideoAsset(session);
+    session.addAssetToTimeline(assetId);
+    const track = activeSequence(session.store.getState().doc).tracks[0]!;
+    const original = track.clips[0]!;
+
+    session.store.getState().select({ trackId: track.id, clipId: original.id });
+    session.copySelectedClip();
+    session.store.getState().setPlayhead(2 * SEC);
+    session.pasteClip();
+
+    const clips = activeSequence(session.store.getState().doc).tracks[0]!.clips;
+    expect(clips).toHaveLength(2);
+    const pasted = clips.find((clip) => clip.id !== original.id)!;
+    expect(pasted.timelineStartUs).toBe(5 * SEC);
+    expect(pasted.label).toContain('副本');
+    expect(session.store.getState().selection.clipId).toBe(pasted.id);
+  });
+
+  it('锁定轨道拒绝粘贴并提示', () => {
+    const session = createSession();
+    const assetId = addVideoAsset(session);
+    session.addAssetToTimeline(assetId);
+    const doc = session.store.getState().doc;
+    const track = activeSequence(doc).tracks[0]!;
+    session.store.getState().select({ trackId: track.id, clipId: track.clips[0]!.id });
+    session.copySelectedClip();
+    session.store.getState().dispatch(setTrackStateCommand(doc, track.id, { locked: true }));
+
+    session.pasteClip();
+
+    expect(activeSequence(session.store.getState().doc).tracks[0]!.clips).toHaveLength(1);
+    expect(session.state.getState().message).toContain('已锁定');
+  });
+
   it('把素材加到时间轴：落在对应轨道、创建片段并选中', () => {
     const session = createSession();
     const assetId = addVideoAsset(session);
