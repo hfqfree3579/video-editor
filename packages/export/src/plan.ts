@@ -11,6 +11,7 @@ import {
   incomingCrossTransitionUs,
   isMaskKeyframeParam,
   isTransformKeyframeParam,
+  normalizeTextAnimation,
   projectDurationUs,
   sortedPoints,
   type Clip,
@@ -71,6 +72,7 @@ function textSpecFor(clip: Clip): RenderTextSpec | null {
     strokeWidthPx: style.strokeWidthPx,
     shadowColor: style.shadowColor ?? null,
     shadowOffsetPx: style.shadowOffsetPx ?? 0,
+    animation: normalizeTextAnimation(style.animation),
   };
 }
 

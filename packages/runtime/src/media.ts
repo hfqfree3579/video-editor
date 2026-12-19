@@ -56,6 +56,13 @@ export interface RenderPlanTransform {
 
 export type RenderLayerKind = 'video' | 'image' | 'solid' | 'text';
 
+export interface RenderTextAnimation {
+  in: 'none' | 'fade' | 'slide-up' | 'slide-down';
+  out: 'none' | 'fade' | 'slide-up' | 'slide-down';
+  /** 单侧动画时长（微秒）。 */
+  durationUs: number;
+}
+
 export interface RenderTextSpec {
   content: string;
   fontFamily: string;
@@ -69,6 +76,8 @@ export interface RenderTextSpec {
   strokeWidthPx: number;
   shadowColor: string | null;
   shadowOffsetPx: number;
+  /** 入场/出场动画；null 表示无动画。 */
+  animation: RenderTextAnimation | null;
 }
 
 export interface RenderEffect {

@@ -427,6 +427,17 @@ pub struct Transform {
 
 #[derive(Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
+pub struct TextAnimation {
+    #[serde(default, rename = "in")]
+    pub r#in: String,
+    #[serde(default)]
+    pub out: String,
+    #[serde(default)]
+    pub duration_us: i64,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct RenderTextSpec {
     pub content: String,
     pub font_family: String,
@@ -442,6 +453,8 @@ pub struct RenderTextSpec {
     pub shadow_color: Option<String>,
     #[serde(default)]
     pub shadow_offset_px: f64,
+    #[serde(default)]
+    pub animation: Option<TextAnimation>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -852,16 +865,81 @@ fn text_layer_filter(
             ));
         }
     }
+    let layer_duration_s = (layer.duration_us.max(0) as f64) / 1_000_000.0;
+    let animation = spec
+        .animation
+        .as_ref()
+        .and_then(|animation| text_animation_exprs(animation, layer_duration_s));
+    if let Some((alpha, _)) = &animation {
+        if let Some(expr) = alpha {
+            extras.push_str(&format!(":alpha='{expr}'"));
+        }
+    }
     let x = match spec.align.as_str() {
         "left" => format!("{:.6}*w", layer.transform.x.clamp(0.0, 1.0)),
         "right" => format!("{:.6}*w-text_w", layer.transform.x.clamp(0.0, 1.0)),
         _ => format!("{:.6}*w-text_w/2", layer.transform.x.clamp(0.0, 1.0)),
     };
-    let y = format!("{:.6}*h-text_h/2", layer.transform.y.clamp(0.0, 1.0));
+    let base_y = format!("{:.6}*h-text_h/2", layer.transform.y.clamp(0.0, 1.0));
+    // 滑动动画的 y 偏移表达式含逗号，必须整体加单引号。
+    let y = match &animation {
+        Some((_, Some(offset))) => format!("'{base_y}{offset}'"),
+        _ => base_y,
+    };
     let drawtext = format!(
         "drawtext=fontfile='{font_arg}':textfile='{text_arg}'{extras}:x={x}:y={y}"
     );
     Ok((drawtext, text_file))
+}
+
+/// 文字入场/出场动画：返回 (alpha 表达式, 相对基线的 y 偏移表达式)。
+/// 时间变量 t 相对图层起点；位移幅度为画面高度的 8%，与预览求值保持一致。
+fn text_animation_exprs(
+    animation: &TextAnimation,
+    layer_duration_s: f64,
+) -> Option<(Option<String>, Option<String>)> {
+    let in_kind = animation.r#in.as_str();
+    let out_kind = animation.out.as_str();
+    let known = |kind: &str| matches!(kind, "fade" | "slide-up" | "slide-down");
+    if !known(in_kind) && !known(out_kind) {
+        return None;
+    }
+    let anim_s = ((animation.duration_us.max(0) as f64) / 1_000_000.0)
+        .clamp(0.0, 2.0)
+        .min(layer_duration_s.max(0.0));
+    if anim_s <= 0.001 {
+        return None;
+    }
+    const RATIO: f64 = 0.08;
+    let in_progress = format!("min(1,t/{anim_s:.6})");
+    let out_progress = format!("min(1,max(0,({layer_duration_s:.6}-t)/{anim_s:.6}))");
+
+    let mut alpha_parts: Vec<String> = Vec::new();
+    if in_kind == "fade" {
+        alpha_parts.push(in_progress.clone());
+    }
+    if out_kind == "fade" {
+        alpha_parts.push(out_progress.clone());
+    }
+    let alpha = match alpha_parts.len() {
+        0 => None,
+        1 => Some(alpha_parts[0].clone()),
+        _ => Some(format!("min({},{})", alpha_parts[0], alpha_parts[1])),
+    };
+
+    let mut offset = String::new();
+    match in_kind {
+        "slide-up" => offset.push_str(&format!("+{RATIO:.6}*h*(1-{in_progress})")),
+        "slide-down" => offset.push_str(&format!("-{RATIO:.6}*h*(1-{in_progress})")),
+        _ => {}
+    }
+    match out_kind {
+        "slide-up" => offset.push_str(&format!("-{RATIO:.6}*h*(1-{out_progress})")),
+        "slide-down" => offset.push_str(&format!("+{RATIO:.6}*h*(1-{out_progress})")),
+        _ => {}
+    }
+    let offset = if offset.is_empty() { None } else { Some(offset) };
+    Some((alpha, offset))
 }
 
 /// 把关键帧点编译成 FFmpeg 时间表达式；返回 None 表示该参数不参与动画。
@@ -1786,6 +1864,7 @@ mod tests {
                 stroke_width_px: 3.0,
                 shadow_color: Some("#000000".into()),
                 shadow_offset_px: 2.0,
+                animation: None,
             }),
             effects: Vec::new(),
             fade_in_us: 0,
@@ -1808,6 +1887,245 @@ mod tests {
         let guard = TempFiles(temp_files.clone());
         drop(guard);
         assert!(temp_files.iter().all(|path| !path.exists()));
+    }
+
+    fn animated_text_layer(animation: TextAnimation, duration_us: i64) -> RenderLayer {
+        RenderLayer {
+            kind: "text".into(),
+            path: None,
+            color: None,
+            start_us: 0,
+            duration_us,
+            source_in_us: 0,
+            speed_num: 1,
+            speed_den: 1,
+            fit: "contain".into(),
+            transform: Transform {
+                x: 0.5,
+                y: 0.5,
+                scale: 1.0,
+                rotation_deg: 0.0,
+                opacity: 1.0,
+            },
+            crop: None,
+            label: "动画文字".into(),
+            transform_keyframes: None,
+            masks: Vec::new(),
+            text: Some(RenderTextSpec {
+                content: "TEST".into(),
+                font_family: "Microsoft YaHei".into(),
+                font_size_px: 360.0,
+                font_weight: 600,
+                color: "#ffffff".into(),
+                background_color: None,
+                align: "center".into(),
+                line_height: 1.3,
+                stroke_color: None,
+                stroke_width_px: 0.0,
+                shadow_color: None,
+                shadow_offset_px: 0.0,
+                animation: Some(animation),
+            }),
+            effects: Vec::new(),
+            fade_in_us: 0,
+            fade_out_us: 0,
+            wipe_in_us: 0,
+            wipe_out_us: 0,
+        }
+    }
+
+    #[test]
+    fn build_args_maps_text_animation() {
+        let mut plan = base_plan("in.mp4", "out.mp4");
+        plan.audio.clear();
+        plan.layers = vec![animated_text_layer(
+            TextAnimation {
+                r#in: "fade".into(),
+                out: "slide-up".into(),
+                duration_us: 500_000,
+            },
+            2_000_000,
+        )];
+        let (args, _) = build_args(&plan, "h264_mf").expect("args");
+        let joined = args.join(" ");
+        assert!(
+            joined.contains(":alpha='min(1,t/0.500000)'"),
+            "缺少文字淡入表达式：{joined}"
+        );
+        assert!(
+            joined.contains("-0.080000*h*(1-min(1,max(0,(2.000000-t)/0.500000)))"),
+            "缺少文字上滑退出偏移：{joined}"
+        );
+    }
+
+    #[test]
+    fn export_text_animation_fades_in() {
+        let ffmpeg = bin("ffmpeg.exe");
+        if !ffmpeg.is_file() {
+            eprintln!("跳过：resources/bin 下缺少 ffmpeg");
+            return;
+        }
+        let dir = std::env::temp_dir().join("videostudio-media-text-animation");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("创建测试目录");
+        let output = dir.join("fade.mp4");
+        let output_text = output.to_string_lossy().to_string();
+        let mut plan = base_plan("unused", &output_text);
+        plan.audio.clear();
+        plan.layers = vec![animated_text_layer(
+            TextAnimation {
+                r#in: "fade".into(),
+                out: "none".into(),
+                duration_us: 1_500_000,
+            },
+            2_000_000,
+        )];
+
+        run_ffmpeg_with(&ffmpeg, &plan, "libopenh264", &ExportState::default(), |_| {})
+            .expect("文字动画导出失败");
+
+        let frame_at = |at: &str| -> Vec<u8> {
+            let frame = base_command(&ffmpeg)
+                .args([
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-ss",
+                    at,
+                    "-i",
+                    &output_text,
+                    "-frames:v",
+                    "1",
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgb24",
+                    "pipe:1",
+                ])
+                .output()
+                .expect("抽取文字动画帧");
+            assert!(frame.status.success(), "抽帧失败：{at}");
+            assert_eq!(frame.stdout.len(), 320 * 180 * 3, "抽帧尺寸异常：{at}");
+            frame.stdout
+        };
+        let max_luma = |data: &[u8]| {
+            data.iter()
+                .step_by(3)
+                .map(|value| *value)
+                .max()
+                .unwrap_or(0)
+        };
+
+        let start = max_luma(&frame_at("0.05"));
+        let end = max_luma(&frame_at("1.900"));
+        assert!(start < 60, "淡入起点文字应接近透明，实际最亮 {start}");
+        assert!(end > 150, "淡入完成后文字应清晰，实际最亮 {end}");
+    }
+
+    /// 抽取 320×180 RGB 帧，供像素与亮度统计断言使用。
+    fn raw_frame_at(ffmpeg: &PathBuf, video: &str, at: &str) -> Vec<u8> {
+        let frame = base_command(ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                at,
+                "-i",
+                video,
+                "-frames:v",
+                "1",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24",
+                "pipe:1",
+            ])
+            .output()
+            .expect("抽取测试帧");
+        assert!(frame.status.success(), "抽帧失败：{at}");
+        assert_eq!(frame.stdout.len(), 320 * 180 * 3, "抽帧尺寸异常：{at}");
+        frame.stdout
+    }
+
+    /// 按亮度加权计算文字像素的垂直重心（像素行号）。
+    fn text_centroid_y(data: &[u8]) -> f64 {
+        let (width, height) = (320usize, 180usize);
+        let mut weighted = 0.0;
+        let mut total = 0.0;
+        for y in 0..height {
+            for x in 0..width {
+                let offset = (y * width + x) * 3;
+                let luma = data[offset]
+                    .max(data[offset + 1])
+                    .max(data[offset + 2]) as f64;
+                if luma > 40.0 {
+                    weighted += y as f64 * luma;
+                    total += luma;
+                }
+            }
+        }
+        assert!(total > 0.0, "帧中没有可见文字像素");
+        weighted / total
+    }
+
+    #[test]
+    fn export_text_slide_animations_move_vertically() {
+        let ffmpeg = bin("ffmpeg.exe");
+        if !ffmpeg.is_file() {
+            eprintln!("跳过：resources/bin 下缺少 ffmpeg");
+            return;
+        }
+        let dir = std::env::temp_dir().join("videostudio-media-text-slide");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("创建测试目录");
+        let export = |name: &str, animation: TextAnimation| -> String {
+            let output = dir.join(format!("{name}.mp4"));
+            let output_text = output.to_string_lossy().to_string();
+            let mut plan = base_plan("unused", &output_text);
+            plan.audio.clear();
+            plan.layers = vec![animated_text_layer(animation, 2_000_000)];
+            run_ffmpeg_with(&ffmpeg, &plan, "libopenh264", &ExportState::default(), |_| {})
+                .expect("文字滑动动画导出失败");
+            output_text
+        };
+
+        let up = export(
+            "slide-up",
+            TextAnimation {
+                r#in: "slide-up".into(),
+                out: "slide-up".into(),
+                duration_us: 700_000,
+            },
+        );
+        let up_start = text_centroid_y(&raw_frame_at(&ffmpeg, &up, "0.05"));
+        let up_middle = text_centroid_y(&raw_frame_at(&ffmpeg, &up, "1.000"));
+        let up_end = text_centroid_y(&raw_frame_at(&ffmpeg, &up, "1.900"));
+        eprintln!("上滑重心：起点 {up_start:.1} 中段 {up_middle:.1} 终点 {up_end:.1}");
+        assert!(
+            up_start > up_middle + 5.0,
+            "上滑入场应从下方进入：起点重心 {up_start:.1}，中段 {up_middle:.1}"
+        );
+        assert!(
+            up_end < up_middle - 5.0,
+            "上滑退出应向上升起：终点重心 {up_end:.1}，中段 {up_middle:.1}"
+        );
+
+        let down = export(
+            "slide-down",
+            TextAnimation {
+                r#in: "slide-down".into(),
+                out: "none".into(),
+                duration_us: 700_000,
+            },
+        );
+        let down_start = text_centroid_y(&raw_frame_at(&ffmpeg, &down, "0.05"));
+        let down_end = text_centroid_y(&raw_frame_at(&ffmpeg, &down, "1.500"));
+        eprintln!("下滑重心：起点 {down_start:.1} 结束 {down_end:.1}");
+        assert!(
+            down_start < down_end - 5.0,
+            "下滑入场应从上方进入：起点重心 {down_start:.1}，结束 {down_end:.1}"
+        );
     }
 
     #[test]
@@ -2528,6 +2846,7 @@ mod tests {
                 stroke_width_px: 2.0,
                 shadow_color: None,
                 shadow_offset_px: 0.0,
+                animation: None,
             }),
             effects: Vec::new(),
             fade_in_us: 300_000,

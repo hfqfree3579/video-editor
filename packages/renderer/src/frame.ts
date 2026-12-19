@@ -10,12 +10,14 @@ import {
   animatedTransform,
   hasTransformKeyframes,
   incomingCrossTransitionUs,
+  textAnimationState,
   type Clip,
   type EffectInstance,
   type FitMode,
   type MaskInstance,
   type ProjectDoc,
   type TextStyle,
+  type TextAnimationState,
   type Transform,
   type Transition,
   type Us,
@@ -34,6 +36,8 @@ export interface FrameLayer {
   /** 相对源素材的时间（文字/纯色为片段内相对时间）。 */
   sourceTimeUs: Us;
   text: TextStyle | null;
+  /** 文字入场/出场动画的当前状态；无动画为 null。 */
+  textAnimation: TextAnimationState | null;
   color: string | null;
   /** 已启用与未启用的效果；渲染层只应用 enabled 项。 */
   effects: EffectInstance[];
@@ -200,6 +204,7 @@ export function evaluateFrame(doc: ProjectDoc, timeUs: Us): CompositionFrame {
       const keyframeTimeUs = Math.max(0, Math.min(clip.durationUs, timeUs - clip.timelineStartUs));
       const animated = clip.kind === 'media' && hasTransformKeyframes(clip);
       const transform = animated ? animatedTransform(clip, keyframeTimeUs) : clip.transform;
+      const text = clip.kind === 'subtitle' ? subtitleText(clip) : clip.text;
 
       if (track.kind !== 'audio') {
         const asset = clip.assetId
@@ -229,7 +234,10 @@ export function evaluateFrame(doc: ProjectDoc, timeUs: Us): CompositionFrame {
             opacity: transform.opacity * transitionFactor(sequence.transitions, clip, timeUs),
             ...wipeReveal(sequence.transitions, clip, timeUs),
             sourceTimeUs,
-            text: clip.kind === 'subtitle' ? subtitleText(clip) : clip.text,
+            text,
+            textAnimation: text?.animation
+              ? textAnimationState(text.animation, keyframeTimeUs, clip.durationUs)
+              : null,
             color: clip.color,
             effects: clip.effects,
             masks: clip.masks.map((mask) => animatedMask(mask, keyframeTimeUs)),

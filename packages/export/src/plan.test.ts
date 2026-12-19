@@ -126,6 +126,61 @@ describe('渲染计划', () => {
     expect(plan.layers[0]!.text?.content).toBe('你好');
   });
 
+  it('文字动画写入渲染计划并夹取时长', () => {
+    const doc = createProject();
+    activeSequence(doc).tracks[0]!.clips.push(
+      createClip({
+        kind: 'text',
+        timelineStartUs: 0,
+        durationUs: 1_000_000,
+        text: {
+          content: '动画标题',
+          fontFamily: 'Arial',
+          fontSizePx: 48,
+          fontWeight: 400,
+          color: '#ffffff',
+          backgroundColor: null,
+          align: 'center',
+          lineHeight: 1.2,
+          strokeColor: null,
+          strokeWidthPx: 0,
+          animation: { in: 'fade', out: 'slide-up', durationUs: 5_000_000 },
+        },
+      }),
+    );
+    const { plan } = buildRenderPlan(doc, presetOf(doc), 'out.mp4');
+    expect(plan.layers[0]!.text?.animation).toEqual({
+      in: 'fade',
+      out: 'slide-up',
+      durationUs: 2_000_000,
+    });
+  });
+
+  it('未配置文字动画时渲染计划为 null', () => {
+    const doc = createProject();
+    activeSequence(doc).tracks[0]!.clips.push(
+      createClip({
+        kind: 'text',
+        timelineStartUs: 0,
+        durationUs: 1_000_000,
+        text: {
+          content: '静态标题',
+          fontFamily: 'Arial',
+          fontSizePx: 48,
+          fontWeight: 400,
+          color: '#ffffff',
+          backgroundColor: null,
+          align: 'center',
+          lineHeight: 1.2,
+          strokeColor: null,
+          strokeWidthPx: 0,
+        },
+      }),
+    );
+    const { plan } = buildRenderPlan(doc, presetOf(doc), 'out.mp4');
+    expect(plan.layers[0]!.text?.animation).toBeNull();
+  });
+
   it('字幕片段在无样式时使用默认字幕样式', () => {
     const doc = createProject();
     activeSequence(doc).tracks[0]!.clips.push(

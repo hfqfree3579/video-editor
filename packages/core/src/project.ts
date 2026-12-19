@@ -9,6 +9,7 @@
  */
 
 import { newId } from './ids.js';
+import type { TextAnimation } from './text-animation.js';
 import { FPS, type Rational, type Us } from './time.js';
 
 export const SCHEMA_VERSION = 2;
@@ -123,6 +124,8 @@ export interface TextStyle {
   shadowColor?: string | null;
   /** 阴影偏移（1080p 基准像素），不做模糊以保证预览/导出一致。 */
   shadowOffsetPx?: number;
+  /** 入场/出场动画；缺省或不配置表示无动画。 */
+  animation?: TextAnimation | null;
 }
 
 export type InterpolationKind = 'linear' | 'easeIn' | 'easeOut' | 'easeInOut' | 'bezier';

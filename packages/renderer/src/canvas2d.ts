@@ -398,11 +398,14 @@ function drawTextLayer(ctx: CanvasRenderingContext2D, layer: FrameLayer, frame: 
 
   ctx.save();
   clipForWipe(ctx, layer, frame);
-  ctx.globalAlpha = layer.opacity;
+  ctx.globalAlpha = layer.opacity * (layer.textAnimation?.alpha ?? 1);
   ctx.font = `${text.fontWeight} ${fontSize}px "${text.fontFamily}", sans-serif`;
   ctx.textAlign = text.align;
   ctx.textBaseline = 'middle';
-  ctx.translate(layer.transform.x * frame.width, layer.transform.y * frame.height);
+  ctx.translate(
+    layer.transform.x * frame.width,
+    layer.transform.y * frame.height + (layer.textAnimation?.offsetY ?? 0) * frame.height,
+  );
   if (layer.transform.rotationDeg !== 0) {
     ctx.rotate((layer.transform.rotationDeg * Math.PI) / 180);
   }

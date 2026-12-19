@@ -3,6 +3,7 @@ import {
   animatedMask,
   animatedTransform,
   clampMaskKeyframeValue,
+  DEFAULT_TEXT_ANIMATION,
   findAsset,
   findClip,
   formatTimecode,
@@ -12,9 +13,13 @@ import {
   maskKeyframeParamLabel,
   maskParamValue,
   newId,
+  normalizeTextAnimation,
   projectDurationUs,
   removeKeyframe,
   sortedPoints,
+  TEXT_ANIMATION_IN_LABELS,
+  TEXT_ANIMATION_KINDS,
+  TEXT_ANIMATION_OUT_LABELS,
   TRANSFORM_KEYFRAME_PARAMS,
   upsertKeyframe,
   upsertKeyframeAt,
@@ -24,6 +29,7 @@ import {
   type MaskInstance,
   type MaskKeyframeParam,
   type MaskKind,
+  type TextAnimationKind,
   type TextStyle,
   type Transform,
   type TransformKeyframeParam,
@@ -129,6 +135,7 @@ export function InspectorPanel({ session, detailed = false }: InspectorPanelProp
   const clip = found?.clip ?? null;
   const asset = clip?.assetId ? findAsset(doc, clip.assetId) : null;
   const textStyle = textStyleOf(clip);
+  const textAnimation = normalizeTextAnimation(textStyle?.animation ?? null) ?? DEFAULT_TEXT_ANIMATION;
   const [startText, setStartText] = useState('');
   const [durationText, setDurationText] = useState('');
   const [textDraft, setTextDraft] = useState('');
@@ -568,6 +575,74 @@ export function InspectorPanel({ session, detailed = false }: InspectorPanelProp
                   <option value="center">居中</option>
                   <option value="right">右对齐</option>
                 </select>
+              </label>
+              <label className="vs-field">
+                入场动画
+                <select
+                  className="vs-input"
+                  aria-label="文字入场动画"
+                  value={textAnimation.in}
+                  onChange={(event) =>
+                    patchText(
+                      {
+                        animation: {
+                          ...textAnimation,
+                          in: event.target.value as TextAnimationKind,
+                        },
+                      },
+                      '调整文字入场动画',
+                    )
+                  }
+                >
+                  {TEXT_ANIMATION_KINDS.map((kind) => (
+                    <option key={kind} value={kind}>
+                      {TEXT_ANIMATION_IN_LABELS[kind]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="vs-field">
+                出场动画
+                <select
+                  className="vs-input"
+                  aria-label="文字出场动画"
+                  value={textAnimation.out}
+                  onChange={(event) =>
+                    patchText(
+                      {
+                        animation: {
+                          ...textAnimation,
+                          out: event.target.value as TextAnimationKind,
+                        },
+                      },
+                      '调整文字出场动画',
+                    )
+                  }
+                >
+                  {TEXT_ANIMATION_KINDS.map((kind) => (
+                    <option key={kind} value={kind}>
+                      {TEXT_ANIMATION_OUT_LABELS[kind]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="vs-field">
+                动画时长 {(textAnimation.durationUs / 1_000_000).toFixed(1)} s
+                <input
+                  type="range"
+                  min={100}
+                  max={2000}
+                  step={100}
+                  value={Math.max(100, Math.round(textAnimation.durationUs / 1000))}
+                  aria-label="文字动画时长"
+                  onChange={(event) =>
+                    patchText(
+                      { animation: { ...textAnimation, durationUs: Number(event.target.value) * 1000 } },
+                      '调整文字动画时长',
+                      `text-animation-${clip.id}`,
+                    )
+                  }
+                />
               </label>
               <label className="vs-field">
                 描边颜色

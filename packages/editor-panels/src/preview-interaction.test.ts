@@ -24,6 +24,7 @@ function makeLayer(overrides: Partial<FrameLayer> = {}): FrameLayer {
     fit: 'contain',
     sourceTimeUs: 0,
     text: null,
+    textAnimation: null,
     color: null,
     effects: [],
     masks: [],

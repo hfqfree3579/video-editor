@@ -192,6 +192,8 @@
 
 字幕片段与时间线片段共用 `timelineStartUs/durationUs`；SRT 导入/导出以字幕片段集合为准。
 
+`TextStyle` 在内容/字体/字号/颜色/对齐/描边/背景/阴影之外增加可选 `animation: { in, out, durationUs }`，类型为 `"none"|"fade"|"slide-up"|"slide-down"`；时间相对片段起点，位移幅度为画面高度的 8%，单侧时长夹取到 0~2 秒。预览按帧求值透明度与位移，导出编译为 `drawtext` 的 `alpha` 与 `y` 时间表达式；两侧均为 `none` 时不产生动画参数。
+
 ### 3.12 ExportPreset
 
 在现有基础上增加：

@@ -336,6 +336,33 @@ describe('CompositionFrame 求值', () => {
     expect(frame.layers[0]!.text).toMatchObject({ content: '第一行\n第二行', fontSizePx: 44 });
   });
 
+  it('文字动画按片段本地时间求值', () => {
+    const doc = createProject();
+    activeSequence(doc).tracks[0]!.clips.push(
+      createClip({
+        kind: 'text',
+        timelineStartUs: SEC,
+        durationUs: 2 * SEC,
+        text: {
+          content: '标题',
+          fontFamily: 'Microsoft YaHei',
+          fontSizePx: 48,
+          fontWeight: 600,
+          color: '#ffffff',
+          backgroundColor: null,
+          align: 'center',
+          lineHeight: 1.3,
+          strokeColor: null,
+          strokeWidthPx: 0,
+          animation: { in: 'fade', out: 'none', durationUs: SEC },
+        },
+      }),
+    );
+    expect(evaluateFrame(doc, SEC).layers[0]!.textAnimation?.alpha).toBe(0);
+    expect(evaluateFrame(doc, SEC + SEC / 2).layers[0]!.textAnimation?.alpha).toBeCloseTo(0.5, 3);
+    expect(evaluateFrame(doc, SEC + SEC).layers[0]!.textAnimation?.alpha).toBe(1);
+  });
+
   it('转场在边界生成淡入淡出透明度', () => {
     const doc = createProject();
     const track = activeSequence(doc).tracks[0]!;
