@@ -124,12 +124,15 @@ export interface EditorSession {
   importDroppedFiles(files: File[]): Promise<void>;
   addAssetToTimeline(assetId: string): void;
   addAssetAt(assetId: string, trackId: string, startUs: Us): void;
+  /** 把图片素材作为贴纸叠加：自动放到上层视频轨并套用小窗默认缩放。 */
+  addSticker(assetId: string): void;
   addTextClip(): void;
   addSubtitleClip(): void;
   importSrtFile(file: File): Promise<void>;
   exportSubtitles(): Promise<void>;
   addFadeTransition(clipId: string, durationUs: Us): void;
   addWipeTransition(clipId: string, durationUs: Us): void;
+  addDissolveTransition(clipId: string, durationUs: Us): void;
   removeTransition(transitionId: string): void;
   removeAsset(assetId: string): void;
   relocateAsset(assetId: string): Promise<void>;
@@ -558,6 +561,46 @@ export function createEditorSession({ store, runtime }: CreateSessionOptions): E
     });
   }
 
+  /** 贴纸 = 透明图片叠加：优先复用空白上层视频轨，否则新建一条。 */
+  function addSticker(assetId: string): void {
+    const doc = store.getState().doc;
+    const asset = findAsset(doc, assetId);
+    if (!asset) return;
+    if (asset.kind !== 'image') {
+      setState({ message: '贴纸需要图片素材（PNG/WebP 透明背景效果最好）' });
+      return;
+    }
+    const sequence = activeSequence(doc);
+    const videoTracks = sequence.tracks
+      .filter((track) => track.kind === 'video')
+      .sort((a, b) => a.index - b.index);
+    let track = videoTracks.find((item) => item.index > 0 && item.clips.length === 0) ?? null;
+    if (!track) {
+      store.getState().dispatch(addTrackCommand('video'));
+      const next = activeSequence(store.getState().doc);
+      track =
+        [...next.tracks].filter((item) => item.kind === 'video').sort((a, b) => b.index - a.index)[0] ??
+        null;
+    }
+    if (!track) {
+      setState({ message: '无法创建贴纸轨道' });
+      return;
+    }
+
+    const durationUs = IMAGE_DEFAULT_DURATION_US;
+    const start = nextFreeStart(track, store.getState().playheadUs, durationUs);
+    const clip = createClip({
+      assetId,
+      timelineStartUs: start,
+      durationUs,
+      label: `贴纸：${asset.name}`,
+      transform: { x: 0.5, y: 0.5, scale: 0.3, rotationDeg: 0, opacity: 1 },
+    });
+    store.getState().dispatch(addClipCommand(track.id, clip));
+    store.getState().select({ trackId: track.id, clipId: clip.id });
+    setState({ message: `已添加贴纸：${asset.name}` });
+  }
+
   function addAssetToTimeline(assetId: string): void {
     const doc = store.getState().doc;
     const asset = findAsset(doc, assetId);
@@ -738,7 +781,7 @@ export function createEditorSession({ store, runtime }: CreateSessionOptions): E
     }
   }
 
-  function addTransition(clipId: string, durationUs: Us, type: 'fade' | 'wipe'): void {
+  function addTransition(clipId: string, durationUs: Us, type: 'fade' | 'wipe' | 'dissolve'): void {
     const state = store.getState();
     const found = findClip(state.doc, clipId);
     if (!found) return;
@@ -761,7 +804,8 @@ export function createEditorSession({ store, runtime }: CreateSessionOptions): E
     }
     try {
       state.dispatch(addTransitionCommand(state.doc, clip.id, next.id, { type, durationUs }));
-      setState({ message: type === 'wipe' ? '已添加擦除转场' : '已添加淡入淡出转场' });
+      const label = type === 'wipe' ? '擦除' : type === 'dissolve' ? '溶解' : '淡入淡出';
+      setState({ message: `已添加${label}转场` });
     } catch (error) {
       setState({ message: `无法添加转场：${describeError(error)}` });
     }
@@ -773,6 +817,10 @@ export function createEditorSession({ store, runtime }: CreateSessionOptions): E
 
   function addWipeTransition(clipId: string, durationUs: Us): void {
     addTransition(clipId, durationUs, 'wipe');
+  }
+
+  function addDissolveTransition(clipId: string, durationUs: Us): void {
+    addTransition(clipId, durationUs, 'dissolve');
   }
 
   function removeTransition(transitionId: string): void {
@@ -1614,12 +1662,14 @@ export function createEditorSession({ store, runtime }: CreateSessionOptions): E
     },
     addAssetToTimeline,
     addAssetAt,
+    addSticker,
     addTextClip,
     addSubtitleClip,
     importSrtFile,
     exportSubtitles,
     addFadeTransition,
     addWipeTransition,
+    addDissolveTransition,
     removeTransition,
     removeAsset,
     relocateAsset,

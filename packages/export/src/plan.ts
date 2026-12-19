@@ -5,8 +5,14 @@
 
 import {
   activeSequence,
+  clampKeyframeValue,
+  clampMaskKeyframeValue,
   findAsset,
+  incomingCrossTransitionUs,
+  isMaskKeyframeParam,
+  isTransformKeyframeParam,
   projectDurationUs,
+  sortedPoints,
   type Clip,
   type ExportPreset,
   type ProjectDoc,
@@ -19,7 +25,10 @@ import type {
   RenderPlan,
   RenderPlanAudio,
   RenderPlanLayer,
+  RenderPlanMask,
+  RenderMaskKeyframes,
   RenderTextSpec,
+  RenderTransformKeyframes,
 } from '@videostudio/runtime';
 
 export interface RenderPlanResult {
@@ -71,6 +80,39 @@ function effectsFor(clip: Clip): RenderEffect[] {
     .map((effect) => ({ effectType: effect.effectType, params: { ...effect.params } }));
 }
 
+const KEYFRAME_FIELD: Record<string, keyof RenderTransformKeyframes> = {
+  positionX: 'x',
+  positionY: 'y',
+  scale: 'scale',
+  rotation: 'rotationDeg',
+  opacity: 'opacity',
+};
+
+/** 关键帧时间改为相对图层起点（图层可能因转场提前 leadInUs 开始）。 */
+function keyframesFor(clip: Clip, leadInUs: number): RenderTransformKeyframes | null {
+  const result: RenderTransformKeyframes = {
+    x: [],
+    y: [],
+    scale: [],
+    rotationDeg: [],
+    opacity: [],
+  };
+  let any = false;
+  for (const track of clip.keyframes) {
+    const param = track.param;
+    if (!isTransformKeyframeParam(param)) continue;
+    const points = sortedPoints(track).map((point) => ({
+      tUs: point.tUs + leadInUs,
+      value: clampKeyframeValue(param, point.value),
+      interp: point.interp,
+    }));
+    if (points.length === 0) continue;
+    result[KEYFRAME_FIELD[param]!] = points;
+    any = true;
+  }
+  return any ? result : null;
+}
+
 interface FadeSpan {
   fadeInUs: number;
   fadeOutUs: number;
@@ -78,55 +120,143 @@ interface FadeSpan {
   wipeOutUs: number;
 }
 
-function fadesFor(
-  transitions: readonly Transition[],
-  clip: Clip,
-  warnings: string[],
-  reported: Set<string>,
-): FadeSpan {
-  let fadeInUs = 0;
-  let fadeOutUs = 0;
-  let wipeInUs = 0;
-  let wipeOutUs = 0;
+interface TransitionTiming {
+  /** 后段提前铺底的时长；片段末端不变。 */
+  leadInUs: number;
+  fades: FadeSpan;
+  audioFadeInUs: number;
+  audioFadeOutUs: number;
+}
+
+function transitionTimingFor(transitions: readonly Transition[], clip: Clip): TransitionTiming {
+  const fades: FadeSpan = { fadeInUs: 0, fadeOutUs: 0, wipeInUs: 0, wipeOutUs: 0 };
+  let audioFadeInUs = 0;
+  let audioFadeOutUs = 0;
+
   for (const transition of transitions) {
     if (transition.toClipId !== clip.id && transition.fromClipId !== clip.id) continue;
-    if (transition.type === 'dissolve' && !reported.has(transition.id)) {
-      reported.add(transition.id);
-      warnings.push('溶解转场暂未实现，已跳过；请改用淡入淡出或擦除');
-      continue;
-    }
-    if (transition.type === 'wipe') {
+    const durationUs = Math.min(transition.durationUs, clip.durationUs);
+
+    if (transition.type === 'fade') {
       if (transition.toClipId === clip.id) {
-        wipeInUs = Math.min(transition.durationUs, clip.durationUs);
+        fades.fadeInUs = Math.max(fades.fadeInUs, durationUs);
+        audioFadeInUs = Math.max(audioFadeInUs, durationUs);
       }
       if (transition.fromClipId === clip.id) {
-        wipeOutUs = Math.min(transition.durationUs, clip.durationUs);
+        fades.fadeOutUs = Math.max(fades.fadeOutUs, durationUs);
+        audioFadeOutUs = Math.max(audioFadeOutUs, durationUs);
       }
       continue;
     }
-    if (transition.type !== 'fade') continue;
-    if (transition.toClipId === clip.id) {
-      fadeInUs = Math.min(transition.durationUs, clip.durationUs);
+
+    if (transition.type === 'dissolve') {
+      if (transition.fromClipId === clip.id) {
+        fades.fadeOutUs = Math.max(fades.fadeOutUs, durationUs);
+        audioFadeOutUs = Math.max(audioFadeOutUs, durationUs);
+      }
+      if (transition.toClipId === clip.id) {
+        // 后段画面全程不透明并铺底，只在提前段做音频淡入。
+        audioFadeInUs = Math.max(audioFadeInUs, Math.min(durationUs, clip.timelineStartUs));
+      }
+      continue;
     }
-    if (transition.fromClipId === clip.id) {
-      fadeOutUs = Math.min(transition.durationUs, clip.durationUs);
+
+    if (transition.type === 'wipe' && transition.fromClipId === clip.id) {
+      fades.wipeOutUs = Math.max(fades.wipeOutUs, durationUs);
     }
   }
-  return { fadeInUs, fadeOutUs, wipeInUs, wipeOutUs };
+
+  return {
+    leadInUs: incomingCrossTransitionUs(transitions, clip),
+    fades,
+    audioFadeInUs,
+    audioFadeOutUs,
+  };
+}
+
+/** 首版支持的蒙版类型；其余类型明确告警，不静默丢蒙版。 */
+const SUPPORTED_MASK_TYPES = new Set(['rectangle', 'ellipse', 'linear-gradient']);
+
+function clamp01(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(1, Math.max(0, value));
+}
+
+const MASK_KEYFRAME_FIELD: Record<string, keyof RenderMaskKeyframes> = {
+  positionX: 'x',
+  positionY: 'y',
+  sizeWidth: 'width',
+  sizeHeight: 'height',
+  rotation: 'rotationDeg',
+  feather: 'feather',
+  expansion: 'expansion',
+  opacity: 'opacity',
+};
+
+/** 蒙版关键帧时间改为相对图层起点。 */
+function maskKeyframesFor(mask: Clip['masks'][number], leadInUs: number): RenderMaskKeyframes | null {
+  const result: RenderMaskKeyframes = {
+    x: [],
+    y: [],
+    width: [],
+    height: [],
+    rotationDeg: [],
+    feather: [],
+    expansion: [],
+    opacity: [],
+  };
+  let any = false;
+  for (const track of mask.keyframes) {
+    const param = track.param;
+    if (!isMaskKeyframeParam(param)) continue;
+    const points = sortedPoints(track).map((point) => ({
+      tUs: point.tUs + leadInUs,
+      value: clampMaskKeyframeValue(param, point.value),
+      interp: point.interp,
+    }));
+    if (points.length === 0) continue;
+    result[MASK_KEYFRAME_FIELD[param]!] = points;
+    any = true;
+  }
+  return any ? result : null;
+}
+
+function masksFor(clip: Clip, warnings: string[], leadInUs: number): RenderPlanMask[] {
+  const masks: RenderPlanMask[] = [];
+  for (const mask of clip.masks) {
+    if (!SUPPORTED_MASK_TYPES.has(mask.type)) {
+      warnings.push(`片段「${clip.label}」的蒙版类型 ${mask.type} 暂不支持导出，已跳过`);
+      continue;
+    }
+    masks.push({
+      type: mask.type,
+      points: mask.points.map((point) => ({ x: clamp01(point.x), y: clamp01(point.y) })),
+      position: { x: clamp01(mask.position.x), y: clamp01(mask.position.y) },
+      size: { width: clamp01(mask.size.width), height: clamp01(mask.size.height) },
+      rotationDeg: Number.isFinite(mask.rotationDeg) ? mask.rotationDeg : 0,
+      feather: clamp01(mask.feather),
+      expansion: Math.min(1, Math.max(-1, mask.expansion)),
+      opacity: clamp01(mask.opacity),
+      inverted: mask.inverted,
+      keyframes: maskKeyframesFor(mask, leadInUs),
+    });
+  }
+  return masks;
 }
 
 function layerFor(
   clip: Clip,
   assetKind: 'video' | 'image',
   path: string,
-  fades: FadeSpan,
+  timing: TransitionTiming,
+  masks: RenderPlanMask[],
 ): RenderPlanLayer {
   return {
     kind: assetKind === 'image' ? 'image' : 'video',
     path,
     color: null,
-    startUs: clip.timelineStartUs,
-    durationUs: clip.durationUs,
+    startUs: clip.timelineStartUs - timing.leadInUs,
+    durationUs: clip.durationUs + timing.leadInUs,
     sourceInUs: clip.sourceInUs,
     speedNum: clip.speed.num,
     speedDen: clip.speed.den,
@@ -136,17 +266,19 @@ function layerFor(
     label: clip.label,
     text: null,
     effects: effectsFor(clip),
-    ...fades,
+    transformKeyframes: keyframesFor(clip, timing.leadInUs),
+    masks,
+    ...timing.fades,
   };
 }
 
-function solidLayer(clip: Clip, fades: FadeSpan): RenderPlanLayer {
+function solidLayer(clip: Clip, timing: TransitionTiming): RenderPlanLayer {
   return {
     kind: 'solid',
     path: null,
     color: clip.color ?? '#000000',
-    startUs: clip.timelineStartUs,
-    durationUs: clip.durationUs,
+    startUs: clip.timelineStartUs - timing.leadInUs,
+    durationUs: clip.durationUs + timing.leadInUs,
     sourceInUs: 0,
     speedNum: 1,
     speedDen: 1,
@@ -156,17 +288,19 @@ function solidLayer(clip: Clip, fades: FadeSpan): RenderPlanLayer {
     label: clip.label,
     text: null,
     effects: [],
-    ...fades,
+    transformKeyframes: null,
+    masks: [],
+    ...timing.fades,
   };
 }
 
-function textLayer(clip: Clip, text: RenderTextSpec, fades: FadeSpan): RenderPlanLayer {
+function textLayer(clip: Clip, text: RenderTextSpec, timing: TransitionTiming): RenderPlanLayer {
   return {
     kind: 'text',
     path: null,
     color: null,
-    startUs: clip.timelineStartUs,
-    durationUs: clip.durationUs,
+    startUs: clip.timelineStartUs - timing.leadInUs,
+    durationUs: clip.durationUs + timing.leadInUs,
     sourceInUs: 0,
     speedNum: 1,
     speedDen: 1,
@@ -176,7 +310,9 @@ function textLayer(clip: Clip, text: RenderTextSpec, fades: FadeSpan): RenderPla
     label: clip.label,
     text,
     effects: [],
-    ...fades,
+    transformKeyframes: null,
+    masks: [],
+    ...timing.fades,
   };
 }
 
@@ -192,7 +328,6 @@ export function buildRenderPlan(
 ): RenderPlanResult {
   const sequence = activeSequence(doc);
   const warnings: string[] = [];
-  const reportedTransitions = new Set<string>();
   const tracks = [...sequence.tracks].sort((a, b) => a.index - b.index);
   const hasSolo = tracks.some((track) => track.solo);
   const layers: RenderPlanLayer[] = [];
@@ -206,17 +341,27 @@ export function buildRenderPlan(
     const clips = [...track.clips].sort(
       (a, b) => a.timelineStartUs - b.timelineStartUs || a.layerOrder - b.layerOrder,
     );
+    const trackLayers: { layer: RenderPlanLayer; cross: boolean; timelineStartUs: number }[] = [];
 
     for (const clip of clips) {
       const asset = clip.kind === 'media' ? findAsset(doc, clip.assetId) : null;
-      const fades = fadesFor(sequence.transitions, clip, warnings, reportedTransitions);
+      const timing = transitionTimingFor(sequence.transitions, clip);
+      const cross = sequence.transitions.some(
+        (transition) =>
+          (transition.type === 'dissolve' || transition.type === 'wipe') &&
+          (transition.fromClipId === clip.id || transition.toClipId === clip.id),
+      );
 
       if (clip.kind === 'text' || clip.kind === 'subtitle') {
         const text = textSpecFor(clip);
         if (!text) {
           warnings.push(`文字/字幕片段「${clip.label}」没有文本内容，已跳过`);
         } else if (track.kind !== 'audio') {
-          layers.push(textLayer(clip, text, fades));
+          trackLayers.push({
+            layer: textLayer(clip, text, timing),
+            cross,
+            timelineStartUs: clip.timelineStartUs,
+          });
         }
         continue;
       }
@@ -226,7 +371,13 @@ export function buildRenderPlan(
       }
 
       if (clip.kind === 'solid') {
-        if (track.kind !== 'audio') layers.push(solidLayer(clip, fades));
+        if (track.kind !== 'audio') {
+          trackLayers.push({
+            layer: solidLayer(clip, timing),
+            cross,
+            timelineStartUs: clip.timelineStartUs,
+          });
+        }
         continue;
       }
 
@@ -254,9 +405,17 @@ export function buildRenderPlan(
         asset.probe?.audio !== undefined;
 
       if (track.kind !== 'audio' && asset.kind !== 'audio') {
-        layers.push(
-          layerFor(clip, asset.kind === 'image' ? 'image' : 'video', asset.source.path, fades),
-        );
+        trackLayers.push({
+          layer: layerFor(
+            clip,
+            asset.kind === 'image' ? 'image' : 'video',
+            asset.source.path,
+            timing,
+            masksFor(clip, warnings, timing.leadInUs),
+          ),
+          cross,
+          timelineStartUs: clip.timelineStartUs,
+        });
       }
 
       if (wantsAudio) {
@@ -268,17 +427,24 @@ export function buildRenderPlan(
         }
         audio.push({
           path: asset.source.path,
-          startUs: clip.timelineStartUs,
-          durationUs: clip.durationUs,
+          startUs: clip.timelineStartUs - timing.leadInUs,
+          durationUs: clip.durationUs + timing.leadInUs,
           sourceInUs: clip.sourceInUs,
           speedNum: clip.speed.num,
           speedDen: clip.speed.den,
           volume: audioGain(track, clip),
-          fadeInUs: fades.fadeInUs,
-          fadeOutUs: fades.fadeOutUs,
+          fadeInUs: timing.audioFadeInUs,
+          fadeOutUs: timing.audioFadeOutUs,
         });
       }
     }
+
+    // 与预览一致：连续交叉转场按 C → B → A 铺底，避免后添加片段盖住前段。
+    trackLayers.sort((a, b) => {
+      if (a.cross !== b.cross) return a.cross ? -1 : 1;
+      return a.cross ? b.timelineStartUs - a.timelineStartUs : 0;
+    });
+    for (const entry of trackLayers) layers.push(entry.layer);
   }
 
   const plan: RenderPlan = {

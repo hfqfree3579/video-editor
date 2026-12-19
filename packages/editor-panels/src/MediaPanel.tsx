@@ -58,6 +58,11 @@ function MediaItem({
         <Button size="sm" onClick={() => session.addAssetToTimeline(asset.id)}>
           加到时间轴
         </Button>
+        {asset.kind === 'image' ? (
+          <Button size="sm" variant="ghost" onClick={() => session.addSticker(asset.id)}>
+            作为贴纸
+          </Button>
+        ) : null}
         {missing ? (
           <Button size="sm" onClick={() => void session.relocateAsset(asset.id)}>
             重新定位

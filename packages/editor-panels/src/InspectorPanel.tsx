@@ -1,15 +1,32 @@
 import {
   activeSequence,
+  animatedMask,
+  animatedTransform,
+  clampMaskKeyframeValue,
   findAsset,
   findClip,
   formatTimecode,
+  hasKeyframeTrack,
+  keyframeParamLabel,
+  MASK_KEYFRAME_PARAMS,
+  maskKeyframeParamLabel,
+  maskParamValue,
   newId,
   projectDurationUs,
+  removeKeyframe,
+  sortedPoints,
+  TRANSFORM_KEYFRAME_PARAMS,
+  upsertKeyframe,
+  upsertKeyframeAt,
   usToSeconds,
   type EffectInstance,
   type FitMode,
+  type MaskInstance,
+  type MaskKeyframeParam,
+  type MaskKind,
   type TextStyle,
   type Transform,
+  type TransformKeyframeParam,
 } from '@videostudio/core';
 import { defaultSubtitleStyle } from '@videostudio/renderer';
 import { setTrackMutedCommand, updateClipCommand, type ClipPatch } from '@videostudio/timeline';
@@ -27,10 +44,12 @@ export interface InspectorPanelProps {
 interface EffectParamMeta {
   key: string;
   label: string;
-  min: number;
-  max: number;
-  step: number;
-  defaultValue: number;
+  /** 参数控件类型；默认数值滑块。 */
+  kind?: 'number' | 'color';
+  min?: number;
+  max?: number;
+  step?: number;
+  defaultValue: number | string;
 }
 
 interface EffectMeta {
@@ -60,6 +79,30 @@ const EFFECT_CATALOG: Record<string, EffectMeta> = {
     label: '模糊',
     params: [{ key: 'value', label: '模糊半径', min: 0, max: 20, step: 0.5, defaultValue: 0 }],
   },
+  'chroma-key': {
+    label: '抠像（绿幕/蓝幕）',
+    params: [
+      { key: 'color', label: '键控颜色', kind: 'color', defaultValue: '#00ff00' },
+      { key: 'similarity', label: '相似度', min: 0.01, max: 0.6, step: 0.01, defaultValue: 0.2 },
+      { key: 'blend', label: '边缘融合', min: 0, max: 0.4, step: 0.01, defaultValue: 0.08 },
+    ],
+  },
+};
+
+/** 画中画预设：四角小窗的归一化中心位置。 */
+const PIP_SCALE = 0.34;
+const PIP_PRESETS = [
+  { label: '左上小窗', x: 0.22, y: 0.24 },
+  { label: '右上小窗', x: 0.78, y: 0.24 },
+  { label: '左下小窗', x: 0.22, y: 0.76 },
+  { label: '右下小窗', x: 0.78, y: 0.76 },
+];
+
+/** 首版蒙版类型；多边形/贝塞尔/AI 蒙版尚未接入。 */
+const MASK_LABELS: Record<string, string> = {
+  rectangle: '矩形蒙版',
+  ellipse: '椭圆蒙版',
+  'linear-gradient': '线性渐变蒙版',
 };
 
 const FONT_FAMILIES = ['Microsoft YaHei', 'SimHei', 'Arial', 'Times New Roman'];
@@ -81,6 +124,7 @@ export function InspectorPanel({ session, detailed = false }: InspectorPanelProp
   const doc = useStore(store, (state) => state.doc);
   const sequence = activeSequence(doc);
   const selection = useStore(store, (state) => state.selection);
+  const playheadUs = useStore(store, (state) => state.playheadUs);
   const found = selection.clipId ? findClip(doc, selection.clipId) : null;
   const clip = found?.clip ?? null;
   const asset = clip?.assetId ? findAsset(doc, clip.assetId) : null;
@@ -90,7 +134,9 @@ export function InspectorPanel({ session, detailed = false }: InspectorPanelProp
   const [textDraft, setTextDraft] = useState('');
   const [effectType, setEffectType] = useState('brightness');
   const [transitionSeconds, setTransitionSeconds] = useState('0.5');
-  const [transitionType, setTransitionType] = useState<'fade' | 'wipe'>('fade');
+  const [transitionType, setTransitionType] = useState<'fade' | 'wipe' | 'dissolve'>('fade');
+  const [maskType, setMaskType] = useState<MaskKind>('rectangle');
+  const [maskKeyframeParam, setMaskKeyframeParam] = useState<MaskKeyframeParam>('positionX');
   const [error, setError] = useState<string | null>(null);
 
   const clipId = clip?.id ?? null;
@@ -162,16 +208,192 @@ export function InspectorPanel({ session, detailed = false }: InspectorPanelProp
     patchClip(patch, '修改文字内容');
   };
 
+  const TRANSFORM_PARAM_OF: Record<keyof Transform, TransformKeyframeParam> = {
+    x: 'positionX',
+    y: 'positionY',
+    scale: 'scale',
+    rotationDeg: 'rotation',
+    opacity: 'opacity',
+  };
+
+  /**
+   * 写画面变换：已有该参数关键帧时写入播放头关键帧，否则改静态值。
+   * 滑块、预设与重置共用这条规则，避免动画把静态值覆盖成“看起来没反应”。
+   */
   const patchTransform = (patch: Partial<Transform>, label: string, groupId?: string): void => {
     if (!clip) return;
-    patchClip({ transform: { ...clip.transform, ...patch } }, label, groupId);
+    const timeUs = Math.max(0, Math.min(clip.durationUs, playheadUs - clip.timelineStartUs));
+    let keyframes = clip.keyframes;
+    const nextTransform: Transform = { ...clip.transform };
+    let touchedKeyframe = false;
+    for (const [field, value] of Object.entries(patch) as [keyof Transform, number][]) {
+      const param = clip.kind === 'media' ? TRANSFORM_PARAM_OF[field] : null;
+      if (param && hasKeyframeTrack(clip, param)) {
+        keyframes = upsertKeyframe(keyframes, param, timeUs, value);
+        touchedKeyframe = true;
+      } else {
+        nextTransform[field] = value;
+      }
+    }
+    patchClip(
+      touchedKeyframe ? { transform: nextTransform, keyframes } : { transform: nextTransform },
+      label,
+      groupId,
+    );
+  };
+
+  const keyframeTimeUs = clip
+    ? Math.max(0, Math.min(clip.durationUs, playheadUs - clip.timelineStartUs))
+    : 0;
+  const keyframeInsideClip = Boolean(
+    clip && playheadUs >= clip.timelineStartUs && playheadUs <= clip.timelineStartUs + clip.durationUs,
+  );
+
+  const transformValue = (param: TransformKeyframeParam, transform: Transform): number => {
+    switch (param) {
+      case 'positionX':
+        return transform.x;
+      case 'positionY':
+        return transform.y;
+      case 'scale':
+        return transform.scale;
+      case 'rotation':
+        return transform.rotationDeg;
+      default:
+        return transform.opacity;
+    }
+  };
+
+  const addTransformKeyframe = (param: TransformKeyframeParam): void => {
+    if (!clip) return;
+    const effective = animatedTransform(clip, keyframeTimeUs);
+    patchClip(
+      {
+        keyframes: upsertKeyframe(
+          clip.keyframes,
+          param,
+          keyframeTimeUs,
+          transformValue(param, effective),
+        ),
+      },
+      `添加关键帧：${keyframeParamLabel(param)}`,
+    );
+  };
+
+  const addMask = (): void => {
+    if (!clip) return;
+    const mask: MaskInstance = {
+      id: newId('msk'),
+      type: maskType,
+      points: [],
+      position: { x: 0.5, y: 0.5 },
+      size: { width: 0.6, height: 0.6 },
+      rotationDeg: 0,
+      feather: 0.05,
+      expansion: 0,
+      opacity: 1,
+      inverted: false,
+      keyframes: [],
+      aiMaskRef: null,
+    };
+    patchClip({ masks: [...clip.masks, mask] }, `添加${MASK_LABELS[maskType] ?? '蒙版'}`);
+  };
+
+  const patchMask = (
+    maskId: string,
+    patch: Partial<MaskInstance>,
+    label: string,
+    groupId?: string,
+  ): void => {
+    if (!clip) return;
+    patchClip(
+      {
+        masks: clip.masks.map((mask) => (mask.id === maskId ? { ...mask, ...patch } : mask)),
+      },
+      label,
+      groupId,
+    );
+  };
+
+  const removeMask = (maskId: string): void => {
+    if (!clip) return;
+    patchClip({ masks: clip.masks.filter((mask) => mask.id !== maskId) }, '删除蒙版');
+  };
+
+  const maskHasKeyframe = (mask: MaskInstance, param: string): boolean =>
+    mask.keyframes.some((track) => track.param === param && track.points.length > 0);
+
+  /**
+   * 写蒙版参数：该参数已有关键帧时写入播放头关键帧，否则改静态值。
+   * 滑块与关键帧列表共用这条规则。
+   */
+  const setMaskParam = (
+    mask: MaskInstance,
+    param: MaskKeyframeParam,
+    value: number,
+    label: string,
+    groupId?: string,
+  ): void => {
+    if (!clip) return;
+    if (maskHasKeyframe(mask, param)) {
+      patchMask(
+        mask.id,
+        {
+          keyframes: upsertKeyframeAt(
+            mask.keyframes,
+            param,
+            keyframeTimeUs,
+            clampMaskKeyframeValue(param, value),
+          ),
+        },
+        label,
+        groupId,
+      );
+      return;
+    }
+    switch (param) {
+      case 'positionX':
+        patchMask(mask.id, { position: { ...mask.position, x: value } }, label, groupId);
+        break;
+      case 'positionY':
+        patchMask(mask.id, { position: { ...mask.position, y: value } }, label, groupId);
+        break;
+      case 'sizeWidth':
+        patchMask(mask.id, { size: { ...mask.size, width: value } }, label, groupId);
+        break;
+      case 'sizeHeight':
+        patchMask(mask.id, { size: { ...mask.size, height: value } }, label, groupId);
+        break;
+      case 'rotation':
+        patchMask(mask.id, { rotationDeg: value }, label, groupId);
+        break;
+      case 'feather':
+        patchMask(mask.id, { feather: value }, label, groupId);
+        break;
+      case 'expansion':
+        patchMask(mask.id, { expansion: value }, label, groupId);
+        break;
+      default:
+        patchMask(mask.id, { opacity: value }, label, groupId);
+    }
+  };
+
+  const addMaskKeyframe = (mask: MaskInstance): void => {
+    if (!clip) return;
+    const effective = animatedMask(mask, keyframeTimeUs);
+    setMaskParam(
+      mask,
+      maskKeyframeParam,
+      maskParamValue(effective, maskKeyframeParam),
+      `添加蒙版关键帧：${maskKeyframeParamLabel(maskKeyframeParam)}`,
+    );
   };
 
   const addEffect = (): void => {
     if (!clip) return;
     const meta = EFFECT_CATALOG[effectType];
     if (!meta) return;
-    const params: Record<string, number> = {};
+    const params: Record<string, number | string> = {};
     for (const param of meta.params) params[param.key] = param.defaultValue;
     const effect: EffectInstance = {
       id: newId('eff'),
@@ -465,6 +687,460 @@ export function InspectorPanel({ session, detailed = false }: InspectorPanelProp
             </div>
           ) : null}
 
+          {clip.kind === 'media' && asset?.kind !== 'audio' ? (
+            <div className="vs-inspector__section" aria-label="画中画">
+              <div className="vs-panel__title">画中画 / 画面变换</div>
+              <p className="vs-empty">在预览画面上拖动可移动；拖四角缩放，拖顶部圆点旋转。</p>
+              <div className="vs-toolbar">
+                {PIP_PRESETS.map((preset) => (
+                  <Button
+                    key={preset.label}
+                    variant="ghost"
+                    onClick={() =>
+                      patchTransform(
+                        { x: preset.x, y: preset.y, scale: PIP_SCALE, rotationDeg: 0 },
+                        `画中画：${preset.label}`,
+                      )
+                    }
+                  >
+                    {preset.label}
+                  </Button>
+                ))}
+                <Button
+                  variant="ghost"
+                  onClick={() =>
+                    patchTransform(
+                      { x: 0.5, y: 0.5, scale: 1, rotationDeg: 0, opacity: 1 },
+                      '重置画面变换',
+                    )
+                  }
+                >
+                  重置
+                </Button>
+              </div>
+              <label className="vs-field">
+                水平位置 {Math.round(clip.transform.x * 100)}%
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={clip.transform.x}
+                  aria-label="画面水平位置"
+                  onChange={(event) =>
+                    patchTransform({ x: Number(event.target.value) }, '调整画面位置', `pip-x-${clip.id}`)
+                  }
+                />
+              </label>
+              <label className="vs-field">
+                垂直位置 {Math.round(clip.transform.y * 100)}%
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={clip.transform.y}
+                  aria-label="画面垂直位置"
+                  onChange={(event) =>
+                    patchTransform({ y: Number(event.target.value) }, '调整画面位置', `pip-y-${clip.id}`)
+                  }
+                />
+              </label>
+              <label className="vs-field">
+                缩放 {clip.transform.scale.toFixed(2)}×
+                <input
+                  type="range"
+                  min={0.05}
+                  max={3}
+                  step={0.01}
+                  value={clip.transform.scale}
+                  aria-label="画面缩放"
+                  onChange={(event) =>
+                    patchTransform(
+                      { scale: Number(event.target.value) },
+                      '调整画面缩放',
+                      `pip-scale-${clip.id}`,
+                    )
+                  }
+                />
+              </label>
+              <label className="vs-field">
+                旋转 {clip.transform.rotationDeg.toFixed(1)}°
+                <input
+                  type="range"
+                  min={-180}
+                  max={180}
+                  step={0.5}
+                  value={clip.transform.rotationDeg}
+                  aria-label="画面旋转"
+                  onChange={(event) =>
+                    patchTransform(
+                      { rotationDeg: Number(event.target.value) },
+                      '调整画面旋转',
+                      `pip-rotate-${clip.id}`,
+                    )
+                  }
+                />
+              </label>
+              <label className="vs-field">
+                不透明度 {Math.round(clip.transform.opacity * 100)}%
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={clip.transform.opacity}
+                  aria-label="画面不透明度"
+                  onChange={(event) =>
+                    patchTransform(
+                      { opacity: Number(event.target.value) },
+                      '调整画面不透明度',
+                      `pip-opacity-${clip.id}`,
+                    )
+                  }
+                />
+              </label>
+
+              <div className="vs-panel__title">关键帧动画</div>
+              <p className="vs-empty">
+                {keyframeInsideClip
+                  ? `播放头在片段内 ${(keyframeTimeUs / 1_000_000).toFixed(2)} 秒处；参数之间按插值动画，首尾点外保持首末值。`
+                  : '播放头不在片段内，添加关键帧会夹到片段首/尾。'}
+              </p>
+              <div className="vs-toolbar">
+                {TRANSFORM_KEYFRAME_PARAMS.map((param) => (
+                  <Button
+                    key={param}
+                    variant="ghost"
+                    aria-label={`在播放头添加${keyframeParamLabel(param)}关键帧`}
+                    onClick={() => addTransformKeyframe(param)}
+                  >
+                    {keyframeParamLabel(param)}＋
+                  </Button>
+                ))}
+              </div>
+              {clip.keyframes.length === 0 ? (
+                <p className="vs-empty">
+                  尚无关键帧；添加后可在预览画布拖动，拖动会写入当前播放头的关键帧。
+                </p>
+              ) : (
+                <div aria-label="关键帧列表">
+                  {clip.keyframes.map((track) => (
+                    <div key={track.param} className="vs-field">
+                      <span>{keyframeParamLabel(track.param)}</span>
+                      <div className="vs-toolbar">
+                        {sortedPoints(track).map((point) => (
+                          <Button
+                            key={point.tUs}
+                            variant="ghost"
+                            aria-label={`删除${keyframeParamLabel(track.param)}在${(
+                              point.tUs / 1_000_000
+                            ).toFixed(2)}秒的关键帧`}
+                            onClick={() =>
+                              patchClip(
+                                {
+                                  keyframes: removeKeyframe(clip.keyframes, track.param, point.tUs),
+                                },
+                                '删除关键帧',
+                              )
+                            }
+                          >
+                            {(point.tUs / 1_000_000).toFixed(2)}s · {point.value.toFixed(2)} ×
+                          </Button>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                  <div className="vs-toolbar">
+                    <Button
+                      variant="ghost"
+                      onClick={() => patchClip({ keyframes: [] }, '清除全部关键帧')}
+                    >
+                      清除全部关键帧
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : null}
+
+          {clip.kind === 'media' && asset?.kind !== 'audio' ? (
+            <div className="vs-inspector__section" aria-label="蒙版">
+              <div className="vs-panel__title">蒙版</div>
+              <p className="vs-empty">
+                矩形/椭圆/线性渐变按交集生效；多边形、贝塞尔与 AI 蒙版尚未接入。
+              </p>
+              <div className="vs-toolbar">
+                <select
+                  className="vs-input"
+                  aria-label="蒙版类型"
+                  value={maskType}
+                  onChange={(event) => setMaskType(event.target.value as MaskKind)}
+                >
+                  <option value="rectangle">矩形</option>
+                  <option value="ellipse">椭圆</option>
+                  <option value="linear-gradient">线性渐变</option>
+                </select>
+                <Button variant="ghost" onClick={addMask}>
+                  添加蒙版
+                </Button>
+              </div>
+              {clip.masks.length === 0 ? (
+                <p className="vs-empty">尚无蒙版。</p>
+              ) : (
+                clip.masks.map((mask) => (
+                  <div
+                    key={mask.id}
+                    className="vs-inspector__section"
+                    aria-label={MASK_LABELS[mask.type] ?? mask.type}
+                  >
+                    <div className="vs-toolbar">
+                      <span>{MASK_LABELS[mask.type] ?? mask.type}</span>
+                      <Button variant="ghost" onClick={() => removeMask(mask.id)}>
+                        删除
+                      </Button>
+                    </div>
+                    {mask.type === 'linear-gradient' ? (
+                      <p className="vs-empty">方向由上到下，羽化控制过渡宽度。</p>
+                    ) : (
+                      <>
+                        <label className="vs-field">
+                          中心 X {Math.round(mask.position.x * 100)}%
+                          <input
+                            type="range"
+                            min={0}
+                            max={1}
+                            step={0.01}
+                            value={mask.position.x}
+                            aria-label="蒙版中心水平位置"
+                            onChange={(event) =>
+                              setMaskParam(
+                                mask,
+                                'positionX',
+                                Number(event.target.value),
+                                '调整蒙版',
+                                `mask-x-${mask.id}`,
+                              )
+                            }
+                          />
+                        </label>
+                        <label className="vs-field">
+                          中心 Y {Math.round(mask.position.y * 100)}%
+                          <input
+                            type="range"
+                            min={0}
+                            max={1}
+                            step={0.01}
+                            value={mask.position.y}
+                            aria-label="蒙版中心垂直位置"
+                            onChange={(event) =>
+                              setMaskParam(
+                                mask,
+                                'positionY',
+                                Number(event.target.value),
+                                '调整蒙版',
+                                `mask-y-${mask.id}`,
+                              )
+                            }
+                          />
+                        </label>
+                        <label className="vs-field">
+                          宽度 {Math.round(mask.size.width * 100)}%
+                          <input
+                            type="range"
+                            min={0.01}
+                            max={1}
+                            step={0.01}
+                            value={mask.size.width}
+                            aria-label="蒙版宽度"
+                            onChange={(event) =>
+                              setMaskParam(
+                                mask,
+                                'sizeWidth',
+                                Number(event.target.value),
+                                '调整蒙版',
+                                `mask-w-${mask.id}`,
+                              )
+                            }
+                          />
+                        </label>
+                        <label className="vs-field">
+                          高度 {Math.round(mask.size.height * 100)}%
+                          <input
+                            type="range"
+                            min={0.01}
+                            max={1}
+                            step={0.01}
+                            value={mask.size.height}
+                            aria-label="蒙版高度"
+                            onChange={(event) =>
+                              setMaskParam(
+                                mask,
+                                'sizeHeight',
+                                Number(event.target.value),
+                                '调整蒙版',
+                                `mask-h-${mask.id}`,
+                              )
+                            }
+                          />
+                        </label>
+                        <label className="vs-field">
+                          旋转 {mask.rotationDeg.toFixed(1)}°
+                          <input
+                            type="range"
+                            min={-180}
+                            max={180}
+                            step={0.5}
+                            value={mask.rotationDeg}
+                            aria-label="蒙版旋转"
+                            onChange={(event) =>
+                              setMaskParam(
+                                mask,
+                                'rotation',
+                                Number(event.target.value),
+                                '调整蒙版',
+                                `mask-r-${mask.id}`,
+                              )
+                            }
+                          />
+                        </label>
+                      </>
+                    )}
+                    <label className="vs-field">
+                      羽化 {Math.round(mask.feather * 100)}%
+                      <input
+                        type="range"
+                        min={0}
+                        max={0.5}
+                        step={0.01}
+                        value={mask.feather}
+                        aria-label="蒙版羽化"
+                        onChange={(event) =>
+                          setMaskParam(
+                            mask,
+                            'feather',
+                            Number(event.target.value),
+                            '调整蒙版',
+                            `mask-f-${mask.id}`,
+                          )
+                        }
+                      />
+                    </label>
+                    <label className="vs-field">
+                      扩展 {Math.round(mask.expansion * 100)}%
+                      <input
+                        type="range"
+                        min={-0.5}
+                        max={0.5}
+                        step={0.01}
+                        value={mask.expansion}
+                        aria-label="蒙版扩展"
+                        onChange={(event) =>
+                          setMaskParam(
+                            mask,
+                            'expansion',
+                            Number(event.target.value),
+                            '调整蒙版',
+                            `mask-e-${mask.id}`,
+                          )
+                        }
+                      />
+                    </label>
+                    <label className="vs-field">
+                      不透明度 {Math.round(mask.opacity * 100)}%
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.01}
+                        value={mask.opacity}
+                        aria-label="蒙版不透明度"
+                        onChange={(event) =>
+                          setMaskParam(
+                            mask,
+                            'opacity',
+                            Number(event.target.value),
+                            '调整蒙版',
+                            `mask-o-${mask.id}`,
+                          )
+                        }
+                      />
+                    </label>
+                    <label className="vs-field">
+                      <input
+                        type="checkbox"
+                        checked={mask.inverted}
+                        onChange={(event) =>
+                          patchMask(mask.id, { inverted: event.target.checked }, '反转蒙版')
+                        }
+                      />
+                      反转蒙版
+                    </label>
+
+                    <div className="vs-toolbar">
+                      <select
+                        className="vs-input"
+                        aria-label="蒙版关键帧参数"
+                        value={maskKeyframeParam}
+                        onChange={(event) =>
+                          setMaskKeyframeParam(event.target.value as MaskKeyframeParam)
+                        }
+                      >
+                        {MASK_KEYFRAME_PARAMS.map((param) => (
+                          <option key={param} value={param}>
+                            {maskKeyframeParamLabel(param)}
+                          </option>
+                        ))}
+                      </select>
+                      <Button
+                        variant="ghost"
+                        aria-label="在播放头添加蒙版关键帧"
+                        onClick={() => addMaskKeyframe(mask)}
+                      >
+                        加关键帧
+                      </Button>
+                      {mask.keyframes.length > 0 ? (
+                        <Button
+                          variant="ghost"
+                          onClick={() => patchMask(mask.id, { keyframes: [] }, '清除蒙版关键帧')}
+                        >
+                          清除
+                        </Button>
+                      ) : null}
+                    </div>
+                    {mask.keyframes.map((track) => (
+                      <div key={track.param} className="vs-field">
+                        <span>{maskKeyframeParamLabel(track.param)}</span>
+                        <div className="vs-toolbar">
+                          {sortedPoints(track).map((point) => (
+                            <Button
+                              key={point.tUs}
+                              variant="ghost"
+                              aria-label={`删除蒙版${maskKeyframeParamLabel(
+                                track.param,
+                              )}在${(point.tUs / 1_000_000).toFixed(2)}秒的关键帧`}
+                              onClick={() =>
+                                patchMask(
+                                  mask.id,
+                                  {
+                                    keyframes: removeKeyframe(mask.keyframes, track.param, point.tUs),
+                                  },
+                                  '删除蒙版关键帧',
+                                )
+                              }
+                            >
+                              {(point.tUs / 1_000_000).toFixed(2)}s · {point.value.toFixed(2)} ×
+                            </Button>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ))
+              )}
+            </div>
+          ) : null}
+
           {clip.kind === 'media' ? (
             <div className="vs-inspector__section" aria-label="画面效果">
               <div className="vs-panel__title">画面效果</div>
@@ -504,18 +1180,41 @@ export function InspectorPanel({ session, detailed = false }: InspectorPanelProp
                           {meta.label}
                         </label>
                         {meta.params.map((param) => {
-                          const value =
-                            typeof effect.params[param.key] === 'number'
-                              ? (effect.params[param.key] as number)
-                              : param.defaultValue;
+                          const raw = effect.params[param.key];
+                          if (param.kind === 'color') {
+                            const color = typeof raw === 'string' ? raw : String(param.defaultValue);
+                            return (
+                              <label key={param.key} className="vs-field">
+                                {param.label} {color}
+                                <input
+                                  type="color"
+                                  value={color}
+                                  aria-label={`${meta.label}${param.label}`}
+                                  onChange={(event) =>
+                                    replaceEffect(
+                                      effect.id,
+                                      {
+                                        params: {
+                                          ...effect.params,
+                                          [param.key]: event.target.value,
+                                        },
+                                      },
+                                      `effect-${effect.id}-${param.key}`,
+                                    )
+                                  }
+                                />
+                              </label>
+                            );
+                          }
+                          const value = typeof raw === 'number' ? raw : Number(param.defaultValue);
                           return (
                             <label key={param.key} className="vs-field">
                               {param.label} {value}
                               <input
                                 type="range"
-                                min={param.min}
-                                max={param.max}
-                                step={param.step}
+                                min={param.min ?? 0}
+                                max={param.max ?? 1}
+                                step={param.step ?? 0.01}
                                 value={value}
                                 aria-label={`${meta.label}${param.label}`}
                                 onChange={(event) =>
@@ -534,6 +1233,36 @@ export function InspectorPanel({ session, detailed = false }: InspectorPanelProp
                             </label>
                           );
                         })}
+                        {effect.effectType === 'chroma-key' ? (
+                          <div className="vs-toolbar">
+                            <Button
+                              variant="ghost"
+                              aria-label="使用绿幕颜色"
+                              onClick={() =>
+                                replaceEffect(
+                                  effect.id,
+                                  { params: { ...effect.params, color: '#00ff00' } },
+                                  `chroma-green-${effect.id}`,
+                                )
+                              }
+                            >
+                              绿幕
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              aria-label="使用蓝幕颜色"
+                              onClick={() =>
+                                replaceEffect(
+                                  effect.id,
+                                  { params: { ...effect.params, color: '#0000ff' } },
+                                  `chroma-blue-${effect.id}`,
+                                )
+                              }
+                            >
+                              蓝幕
+                            </Button>
+                          </div>
+                        ) : null}
                         <div className="vs-toolbar">
                           <Button
                             variant="ghost"
@@ -597,9 +1326,11 @@ export function InspectorPanel({ session, detailed = false }: InspectorPanelProp
                   <span className="vs-empty">
                     {transition.type === 'wipe'
                       ? '擦除'
-                      : transition.type === 'fade'
-                        ? '淡入淡出'
-                        : transition.type}{' '}
+                      : transition.type === 'dissolve'
+                        ? '溶解'
+                        : transition.type === 'fade'
+                          ? '淡入淡出'
+                          : transition.type}{' '}
                     {(transition.durationUs / 1_000_000).toFixed(2)} 秒
                   </span>
                   <Button variant="ghost" onClick={() => session.removeTransition(transition.id)}>
@@ -609,9 +1340,7 @@ export function InspectorPanel({ session, detailed = false }: InspectorPanelProp
               ))
             ) : (
               <p className="vs-empty">
-                {adjacent
-                  ? '与右侧片段首尾相接，可添加淡入淡出。'
-                  : '右侧没有紧贴的片段，无法添加转场。'}
+                {adjacent ? '与右侧片段首尾相接，可添加转场。' : '右侧没有紧贴的片段，无法添加转场。'}
               </p>
             )}
             <label className="vs-field">
@@ -620,10 +1349,13 @@ export function InspectorPanel({ session, detailed = false }: InspectorPanelProp
                 className="vs-input"
                 aria-label="转场类型"
                 value={transitionType}
-                onChange={(event) => setTransitionType(event.target.value as 'fade' | 'wipe')}
+                onChange={(event) =>
+                  setTransitionType(event.target.value as 'fade' | 'wipe' | 'dissolve')
+                }
               >
                 <option value="fade">淡入淡出</option>
-                <option value="wipe">擦除（从左到右）</option>
+                <option value="dissolve">溶解（前后画面交叉）</option>
+                <option value="wipe">擦除（从左到右露出后段）</option>
               </select>
             </label>
             <label className="vs-field">
@@ -646,10 +1378,14 @@ export function InspectorPanel({ session, detailed = false }: InspectorPanelProp
                 setError(null);
                 const durationUs = Math.round(seconds * 1_000_000);
                 if (transitionType === 'wipe') session.addWipeTransition(clip.id, durationUs);
+                else if (transitionType === 'dissolve')
+                  session.addDissolveTransition(clip.id, durationUs);
                 else session.addFadeTransition(clip.id, durationUs);
               }}
             >
-              添加{transitionType === 'wipe' ? '擦除' : '淡入淡出'}转场
+              添加
+              {transitionType === 'wipe' ? '擦除' : transitionType === 'dissolve' ? '溶解' : '淡入淡出'}
+              转场
             </Button>
           </div>
 

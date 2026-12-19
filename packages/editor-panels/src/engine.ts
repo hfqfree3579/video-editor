@@ -119,8 +119,8 @@ export class MediaEngine {
   }
 
   /** 素材帧来源：播放器元素就绪时才返回，避免用空白帧冒充真实画面。 */
-  resolveSource(assetId: string): FrameSource | null {
-    const element = this.elements.get(assetId);
+  resolveSource(assetId: string, clipId = assetId): FrameSource | null {
+    const element = this.elements.get(clipId);
     if (!element) return null;
     if (element instanceof HTMLImageElement) {
       if (!element.complete || element.naturalWidth === 0) return null;
@@ -151,8 +151,8 @@ export class MediaEngine {
       this.exportDestination = null;
       return null;
     }
-    for (const [assetId, element] of this.elements) {
-      if (isMediaElement(element)) this.attachAudioNode(assetId, element);
+    for (const [elementKey, element] of this.elements) {
+      if (isMediaElement(element)) this.attachAudioNode(elementKey, element);
     }
     return this.audioContext;
   }
@@ -201,8 +201,8 @@ export class MediaEngine {
     this.frameListener?.(timeUs);
   }
 
-  private ensureElement(assetId: string): AssetElement | null {
-    const existing = this.elements.get(assetId);
+  private ensureElement(assetId: string, elementKey: string): AssetElement | null {
+    const existing = this.elements.get(elementKey);
     if (existing) return existing;
 
     const asset = this.getDoc().assets.find((item) => item.id === assetId);
@@ -211,13 +211,13 @@ export class MediaEngine {
     if (!url) return null;
 
     const element = createElementForKind(asset.kind, url);
-    this.elements.set(assetId, element);
-    if (isMediaElement(element)) this.attachAudioNode(assetId, element);
+    this.elements.set(elementKey, element);
+    if (isMediaElement(element)) this.attachAudioNode(elementKey, element);
     return element;
   }
 
-  private attachAudioNode(assetId: string, element: HTMLMediaElement): void {
-    if (!this.audioContext || this.sourceNodes.has(assetId)) return;
+  private attachAudioNode(elementKey: string, element: HTMLMediaElement): void {
+    if (!this.audioContext || this.sourceNodes.has(elementKey)) return;
     try {
       const node = this.audioContext.createMediaElementSource(element);
       const gain = this.audioContext.createGain();
@@ -225,8 +225,8 @@ export class MediaEngine {
       node.connect(gain);
       gain.connect(this.audioContext.destination);
       if (this.exportDestination) gain.connect(this.exportDestination);
-      this.sourceNodes.set(assetId, node);
-      this.gainNodes.set(assetId, gain);
+      this.sourceNodes.set(elementKey, node);
+      this.gainNodes.set(elementKey, gain);
     } catch {
       // 同一元素不能重复创建 source；失败时保留元素自身输出，不影响预览。
     }
@@ -242,29 +242,30 @@ export class MediaEngine {
 
   private sync(timeUs: number, playing: boolean): void {
     const frame = evaluateFrame(this.getDoc(), timeUs);
-    const activeAssets = new Set<string>();
+    const activeKeys = new Set<string>();
     const audioByClip = new Map(frame.audio.map((layer) => [layer.clipId, layer]));
 
     for (const layer of frame.layers) {
       if (!layer.assetId || layer.kind === 'text' || layer.kind === 'solid') continue;
-      const element = this.ensureElement(layer.assetId);
+      const element = this.ensureElement(layer.assetId, layer.clipId);
       if (!element || !isMediaElement(element)) continue;
-      activeAssets.add(layer.assetId);
+      activeKeys.add(layer.clipId);
       this.syncElement(element, layer.sourceTimeUs / 1_000_000, playing);
       const audio = audioByClip.get(layer.clipId);
       applyAudio(element, audio?.volume ?? 0, audio?.muted ?? true);
     }
 
     for (const layer of frame.audio) {
-      const element = this.ensureElement(layer.assetId);
+      if (activeKeys.has(layer.clipId)) continue;
+      const element = this.ensureElement(layer.assetId, layer.clipId);
       if (!element || !isMediaElement(element)) continue;
-      activeAssets.add(layer.assetId);
+      activeKeys.add(layer.clipId);
       this.syncElement(element, layer.sourceTimeUs / 1_000_000, playing);
       applyAudio(element, layer.volume, layer.muted);
     }
 
-    for (const [assetId, element] of this.elements) {
-      if (activeAssets.has(assetId) || !isMediaElement(element)) continue;
+    for (const [elementKey, element] of this.elements) {
+      if (activeKeys.has(elementKey) || !isMediaElement(element)) continue;
       if (!element.paused) element.pause();
     }
   }

@@ -257,7 +257,7 @@ apps\desktop\src-tauri\resources\bin\ffprobe.exe -v error -show_entries format=d
 
 ## 20. 待确认事项
 
-1. 是否继续补阶段 2 剩余缺口（溶解转场、文字逐字动画/阴影模糊、音频独立淡入淡出、多选片段）。
+1. 是否继续补阶段 2 剩余缺口（文字逐字动画/阴影模糊、音频独立淡入淡出、多选片段）。
 2. 是否进入阶段 3（本地 AI：模型中心 + 人像分割 + Whisper 字幕）。
 3. 是否把 MSI 产物、代码签名、离线 WebView2 变体、依赖逐项许可清单纳入下一轮。
 4. 是否允许把本轮改动提交到 main。

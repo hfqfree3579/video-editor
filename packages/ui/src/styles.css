@@ -409,6 +409,9 @@ body {
   height: auto;
   width: auto;
   display: block;
+  /* 画中画直接拖拽：禁用触控滚动与文字选择，避免与拖动手势冲突。 */
+  touch-action: none;
+  user-select: none;
 }
 
 .vs-preview__stage.is-actual {

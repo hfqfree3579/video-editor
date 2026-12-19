@@ -63,7 +63,7 @@ describe('CompositionFrame 求值', () => {
     expect(frame.layers.map((layer) => layer.color)).toEqual(['#222222']);
   });
 
-  it('擦除转场在入点展开、出点收缩，并保持不透明度不变', () => {
+  it('擦除转场让后段提前铺底，前段尾段收缩并露出后段', () => {
     const doc = createProject();
     const sequence = activeSequence(doc);
     const first = createClip({ timelineStartUs: 0, durationUs: SEC, kind: 'solid' });
@@ -79,12 +79,205 @@ describe('CompositionFrame 求值', () => {
       alignment: 'center',
     });
 
-    const before = evaluateFrame(doc, 950_000).layers[0]!;
-    expect(before.wipeOut).toBeCloseTo(0.25);
-    expect(before.opacity).toBe(1);
-    const after = evaluateFrame(doc, 1_100_000).layers[0]!;
-    expect(after.wipeIn).toBeCloseTo(0.5);
-    expect(after.opacity).toBe(1);
+    const before = evaluateFrame(doc, 799_999).layers;
+    expect(before.map((layer) => layer.clipId)).toEqual([first.id]);
+
+    const middle = evaluateFrame(doc, 900_000).layers;
+    expect(middle.map((layer) => layer.clipId)).toEqual([second.id, first.id]);
+    expect(middle[0]).toMatchObject({ wipeIn: 1, wipeOut: 1, sourceTimeUs: 100_000 });
+    expect(middle[1]).toMatchObject({ wipeOut: 0.5, opacity: 1, sourceTimeUs: 900_000 });
+
+    const after = evaluateFrame(doc, SEC).layers;
+    expect(after.map((layer) => layer.clipId)).toEqual([second.id]);
+    expect(after[0]).toMatchObject({ wipeIn: 1, sourceTimeUs: 200_000 });
+  });
+
+  it('溶解转场在重叠区交叉改变前段透明度，后段提前且始终铺底', () => {
+    const doc = createProject();
+    const sequence = activeSequence(doc);
+    const first = createClip({ timelineStartUs: 0, durationUs: 2 * SEC, kind: 'solid' });
+    const second = createClip({ timelineStartUs: 2 * SEC, durationUs: 2 * SEC, kind: 'solid' });
+    sequence.tracks[0]!.clips.push(first, second);
+    sequence.transitions.push({
+      id: 'trs_dissolve',
+      type: 'dissolve',
+      durationUs: 400_000,
+      params: {},
+      fromClipId: first.id,
+      toClipId: second.id,
+      alignment: 'center',
+    });
+
+    expect(evaluateFrame(doc, 1_599_999).layers.map((layer) => layer.clipId)).toEqual([first.id]);
+    const middle = evaluateFrame(doc, 1_800_000).layers;
+    expect(middle.map((layer) => layer.clipId)).toEqual([second.id, first.id]);
+    expect(middle[0]).toMatchObject({ opacity: 1, sourceTimeUs: 200_000 });
+    expect(middle[1]).toMatchObject({ opacity: 0.5, sourceTimeUs: 1_800_000 });
+
+    const after = evaluateFrame(doc, 2 * SEC).layers;
+    expect(after.map((layer) => layer.clipId)).toEqual([second.id]);
+    expect(after[0]).toMatchObject({ opacity: 1, sourceTimeUs: 400_000 });
+  });
+
+  it('连续交叉转场按后段到前段排列，避免中间片段被下一段盖住', () => {
+    const doc = createProject();
+    const sequence = activeSequence(doc);
+    const first = createClip({ timelineStartUs: 0, durationUs: SEC, kind: 'solid' });
+    const second = createClip({ timelineStartUs: SEC, durationUs: SEC, kind: 'solid' });
+    const third = createClip({ timelineStartUs: 2 * SEC, durationUs: SEC, kind: 'solid' });
+    sequence.tracks[0]!.clips.push(first, second, third);
+    sequence.transitions.push(
+      {
+        id: 'trs_chain_dissolve',
+        type: 'dissolve',
+        durationUs: 200_000,
+        params: {},
+        fromClipId: first.id,
+        toClipId: second.id,
+        alignment: 'center',
+      },
+      {
+        id: 'trs_chain_wipe',
+        type: 'wipe',
+        durationUs: 200_000,
+        params: {},
+        fromClipId: second.id,
+        toClipId: third.id,
+        alignment: 'center',
+      },
+    );
+
+    expect(evaluateFrame(doc, 900_000).layers.map((layer) => layer.clipId)).toEqual([
+      second.id,
+      first.id,
+    ]);
+    expect(evaluateFrame(doc, 1_900_000).layers.map((layer) => layer.clipId)).toEqual([
+      third.id,
+      second.id,
+    ]);
+  });
+
+  it('溶解转场预览音频在提前段交叉淡变', () => {
+    const doc = createProject();
+    const asset = createMediaAsset({
+      kind: 'audio',
+      name: 'bgm.mp3',
+      path: 'bgm.mp3',
+      durationUs: 10 * SEC,
+      probe: null,
+    });
+    doc.assets.push(asset);
+    const sequence = activeSequence(doc);
+    const track = sequence.tracks[1]!;
+    const first = createClip({ timelineStartUs: 0, durationUs: SEC, assetId: asset.id });
+    const second = createClip({ timelineStartUs: SEC, durationUs: SEC, assetId: asset.id });
+    track.clips.push(first, second);
+    sequence.transitions.push({
+      id: 'trs_dissolve_audio',
+      type: 'dissolve',
+      durationUs: 200_000,
+      params: {},
+      fromClipId: first.id,
+      toClipId: second.id,
+      alignment: 'center',
+    });
+
+    const middle = evaluateFrame(doc, 900_000).audio;
+    expect(middle.map((layer) => layer.clipId)).toEqual([first.id, second.id]);
+    expect(middle[0]).toMatchObject({ volume: 0.5, sourceTimeUs: 900_000 });
+    expect(middle[1]).toMatchObject({ volume: 0.5, sourceTimeUs: 100_000 });
+  });
+
+  it('画中画关键帧在预览中逐帧求值，未打关键帧的参数保持静态', () => {
+    const doc = createProject();
+    const asset = createMediaAsset({
+      kind: 'video',
+      name: 'pip.mp4',
+      path: 'pip.mp4',
+      durationUs: 5 * SEC,
+      probe: null,
+    });
+    doc.assets.push(asset);
+    const clip = createClip({ timelineStartUs: 0, durationUs: 2 * SEC, assetId: asset.id });
+    clip.transform = { x: 0.5, y: 0.5, scale: 0.5, rotationDeg: 0, opacity: 1 };
+    clip.keyframes = [
+      {
+        param: 'positionX',
+        points: [
+          { tUs: 0, value: 0.2, interp: 'linear' },
+          { tUs: 2 * SEC, value: 0.8, interp: 'linear' },
+        ],
+      },
+      {
+        param: 'opacity',
+        points: [
+          { tUs: 0, value: 0.4, interp: 'linear' },
+          { tUs: 2 * SEC, value: 1, interp: 'linear' },
+        ],
+      },
+    ];
+    activeSequence(doc).tracks[0]!.clips.push(clip);
+
+    const start = evaluateFrame(doc, 0).layers[0]!;
+    expect(start.transform.x).toBeCloseTo(0.2);
+    expect(start.transform.scale).toBe(0.5);
+    expect(start.opacity).toBeCloseTo(0.4);
+
+    const middle = evaluateFrame(doc, SEC).layers[0]!;
+    expect(middle.transform.x).toBeCloseTo(0.5);
+    expect(middle.opacity).toBeCloseTo(0.7);
+
+    const end = evaluateFrame(doc, 2 * SEC - 1).layers[0]!;
+    expect(end.transform.x).toBeCloseTo(0.8);
+    expect(end.opacity).toBeCloseTo(1);
+  });
+
+  it('片段的蒙版原样进入图层，供预览裁切', () => {
+    const doc = createProject();
+    const asset = createMediaAsset({
+      kind: 'video',
+      name: 'mask.mp4',
+      path: 'mask.mp4',
+      durationUs: 5 * SEC,
+      probe: null,
+    });
+    doc.assets.push(asset);
+    const clip = createClip({ timelineStartUs: 0, durationUs: 2 * SEC, assetId: asset.id });
+    clip.masks = [
+      {
+        id: 'msk_1',
+        type: 'ellipse',
+        points: [],
+        position: { x: 0.5, y: 0.5 },
+        size: { width: 0.4, height: 0.4 },
+        rotationDeg: 0,
+        feather: 0.1,
+        expansion: 0,
+        opacity: 1,
+        inverted: false,
+        keyframes: [
+          {
+            param: 'positionX',
+            points: [
+              { tUs: 0, value: 0.2, interp: 'linear' },
+              { tUs: 2 * SEC, value: 0.8, interp: 'linear' },
+            ],
+          },
+        ],
+        aiMaskRef: null,
+      },
+    ];
+    activeSequence(doc).tracks[0]!.clips.push(clip);
+
+    const start = evaluateFrame(doc, 0).layers[0]!;
+    expect(start.masks).toHaveLength(1);
+    expect(start.masks[0]!.type).toBe('ellipse');
+    expect(start.masks[0]!.position.x).toBeCloseTo(0.2);
+
+    const middle = evaluateFrame(doc, SEC / 2).layers[0]!;
+    // 0.5s / 2s 处线性插值到 0.35。
+    expect(middle.masks[0]!.position.x).toBeCloseTo(0.35);
+    expect(middle.masks[0]!.size).toEqual({ width: 0.4, height: 0.4 });
   });
 
   it('音频层音量 = 片段音量 × 轨道增益，并传递静音状态', () => {

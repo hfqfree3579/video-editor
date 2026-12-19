@@ -76,6 +76,47 @@ export interface RenderEffect {
   params: Record<string, number | string | boolean>;
 }
 
+/** 关键帧时间相对图层起点；interp 与工程模型一致。 */
+export interface RenderKeyframePoint {
+  tUs: number;
+  value: number;
+  interp: string;
+}
+
+export interface RenderTransformKeyframes {
+  x: RenderKeyframePoint[];
+  y: RenderKeyframePoint[];
+  scale: RenderKeyframePoint[];
+  rotationDeg: RenderKeyframePoint[];
+  opacity: RenderKeyframePoint[];
+}
+
+/** 蒙版参数关键帧；时间相对图层起点。 */
+export interface RenderMaskKeyframes {
+  x: RenderKeyframePoint[];
+  y: RenderKeyframePoint[];
+  width: RenderKeyframePoint[];
+  height: RenderKeyframePoint[];
+  rotationDeg: RenderKeyframePoint[];
+  feather: RenderKeyframePoint[];
+  expansion: RenderKeyframePoint[];
+  opacity: RenderKeyframePoint[];
+}
+
+/** 蒙版参数；坐标与尺寸归一化到图层画面（0~1）。 */
+export interface RenderPlanMask {
+  type: string;
+  points: { x: number; y: number }[];
+  position: { x: number; y: number };
+  size: { width: number; height: number };
+  rotationDeg: number;
+  feather: number;
+  expansion: number;
+  opacity: number;
+  inverted: boolean;
+  keyframes: RenderMaskKeyframes | null;
+}
+
 export interface RenderPlanLayer {
   kind: RenderLayerKind;
   path: string | null;
@@ -92,6 +133,10 @@ export interface RenderPlanLayer {
   /** 文字/字幕图层内容；媒体层为 null。 */
   text: RenderTextSpec | null;
   effects: RenderEffect[];
+  /** 变换关键帧；为空数组表示该参数不参与动画。 */
+  transformKeyframes: RenderTransformKeyframes | null;
+  /** 蒙版按数组顺序取交集；空数组表示不裁切。 */
+  masks: RenderPlanMask[];
   fadeInUs: number;
   fadeOutUs: number;
   /** 擦除转场：入/出阶段时长（0 表示无）。 */

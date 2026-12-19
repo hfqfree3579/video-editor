@@ -166,11 +166,13 @@
 | `keyframes` | `KeyframeTrack[]` | 蒙版参数关键帧 |
 | `aiMaskRef` | `{ assetId, mode: "alpha-video"\|"mask-video" } \| null` | AI 分割产物引用 |
 
+实现状态：`rectangle`、`ellipse`、`linear-gradient` 已接入预览与 MP4 导出（多个蒙版按交集生效；`feather` 为相对图层短边的归一化羽化，`expansion` 为相对宽高的扩张量）；蒙版 `positionX/positionY/sizeWidth/sizeHeight/rotation/feather/expansion/opacity` 支持关键帧，时间相对片段起点，`polygon`、`bezier`、`ai-alpha` 尚未接入，导出计划会明确告警。
+
 ### 3.9 Keyframe
 
 `KeyframeTrack { param: string; points: KeyframePoint[] }`，`KeyframePoint { tUs: Us; value: number; interp: "linear"|"easeIn"|"easeOut"|"easeInOut"|"bezier"; handles?: [number,number,number,number] }`。
 
-参数命名约定（首版）：`positionX`、`positionY`、`scaleX`、`scaleY`、`rotation`、`opacity`、`volume`、`crop`、`mask.*`。片段内相对时间；片段移动/裁剪时点随片段平移；裁剪入点时，早于入点的关键帧按"保留并夹取"策略处理（需在实现中固定并测试）。
+参数命名约定（首版已实现）：`positionX`、`positionY`、`scale`、`rotation`、`opacity`，与 `Transform` 字段一一对应；`scaleX`/`scaleY`、`volume`、`crop`、`mask.*` 仍为规划中的扩展参数，写入后不参与求值。片段内相对时间；点按 `tUs` 升序求值，首尾点外夹取首末值；`bezier` 使用起点的 `handles`（缺省为 `0.42,0,0.58,1`）。预览与 MP4 导出共用同一份点集：位置映射为 `overlay` 表达式，缩放为 `scale=eval=frame`，旋转为 `rotate` 时间表达式，不透明度为 `geq` alpha；`bezier` 在导出中按 `easeInOut` 近似。
 
 ### 3.10 AudioAutomation
 

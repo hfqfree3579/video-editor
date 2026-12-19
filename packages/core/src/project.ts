@@ -251,6 +251,17 @@ export interface Transition {
   alignment: 'center';
 }
 
+/** 交叉转场的后段提前量；只改变渲染区间，不移动时间轴片段。 */
+export function incomingCrossTransitionUs(transitions: readonly Transition[], clip: Clip): Us {
+  let leadInUs = 0;
+  for (const transition of transitions) {
+    if (transition.toClipId !== clip.id) continue;
+    if (transition.type !== 'dissolve' && transition.type !== 'wipe') continue;
+    leadInUs = Math.max(leadInUs, transition.durationUs);
+  }
+  return Math.min(leadInUs, clip.durationUs, clip.timelineStartUs);
+}
+
 export interface Sequence {
   id: string;
   name: string;

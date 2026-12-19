@@ -6,9 +6,14 @@
 
 import {
   activeSequence,
+  animatedMask,
+  animatedTransform,
+  hasTransformKeyframes,
+  incomingCrossTransitionUs,
   type Clip,
   type EffectInstance,
   type FitMode,
+  type MaskInstance,
   type ProjectDoc,
   type TextStyle,
   type Transform,
@@ -32,6 +37,8 @@ export interface FrameLayer {
   color: string | null;
   /** 已启用与未启用的效果；渲染层只应用 enabled 项。 */
   effects: EffectInstance[];
+  /** 蒙版按数组顺序取交集；渲染层只处理矩形/椭圆/线性渐变。 */
+  masks: MaskInstance[];
   /** 叠加转场后的有效不透明度（0~1）。 */
   opacity: number;
   /** 擦除转场可见比例（0~1，1 表示完全显示）。 */
@@ -64,12 +71,12 @@ function clipEndUs(clip: Clip): Us {
   return clip.timelineStartUs + clip.durationUs;
 }
 
-export function isClipActive(clip: Clip, timeUs: Us): boolean {
-  return timeUs >= clip.timelineStartUs && timeUs < clipEndUs(clip);
+export function isClipActive(clip: Clip, timeUs: Us, renderStartUs = clip.timelineStartUs): boolean {
+  return timeUs >= renderStartUs && timeUs < clipEndUs(clip);
 }
 
-export function clipSourceTimeUs(clip: Clip, timeUs: Us): Us {
-  const offset = Math.max(0, timeUs - clip.timelineStartUs);
+export function clipSourceTimeUs(clip: Clip, timeUs: Us, renderStartUs = clip.timelineStartUs): Us {
+  const offset = Math.max(0, timeUs - renderStartUs);
   return clip.sourceInUs + Math.round((offset * clip.speed.num) / clip.speed.den);
 }
 
@@ -106,18 +113,20 @@ function subtitleText(clip: Clip): TextStyle | null {
   return clip.text ?? defaultSubtitleStyle(clip.subtitle.text);
 }
 
-/** 转场淡入淡出系数：中心对齐，取进入/离开两段的较小者。 */
+/** 淡入淡出与溶解的画面系数；溶解后段提前铺底，自身不再淡入。 */
 function transitionFactor(transitions: readonly Transition[], clip: Clip, timeUs: Us): number {
   let factor = 1;
   for (const transition of transitions) {
-    if (transition.type !== 'fade') continue;
-    if (transition.toClipId === clip.id) {
+    if (transition.type === 'fade' && transition.toClipId === clip.id) {
       const elapsed = timeUs - clip.timelineStartUs;
       if (elapsed < transition.durationUs) {
         factor = Math.min(factor, Math.max(0, elapsed / transition.durationUs));
       }
     }
-    if (transition.fromClipId === clip.id) {
+    if (
+      (transition.type === 'fade' || transition.type === 'dissolve') &&
+      transition.fromClipId === clip.id
+    ) {
       const remaining = clip.timelineStartUs + clip.durationUs - timeUs;
       if (remaining < transition.durationUs) {
         factor = Math.min(factor, Math.max(0, remaining / transition.durationUs));
@@ -127,24 +136,36 @@ function transitionFactor(transitions: readonly Transition[], clip: Clip, timeUs
   return Math.min(1, Math.max(0, factor));
 }
 
-/** 擦除转场：入点从左向右展开，出点在结束前向右收缩；无需额外素材把手。 */
+/** 预览音量与导出 afade 对齐：淡入淡出/溶解做交叉音量变化，擦除保持原音量。 */
+function audioTransitionFactor(
+  transitions: readonly Transition[],
+  clip: Clip,
+  timeUs: Us,
+  renderStartUs: Us,
+): number {
+  let factor = transitionFactor(transitions, clip, timeUs);
+  for (const transition of transitions) {
+    if (transition.type !== 'dissolve' || transition.toClipId !== clip.id) continue;
+    const elapsed = timeUs - renderStartUs;
+    if (elapsed < transition.durationUs) {
+      factor = Math.min(factor, Math.max(0, elapsed / transition.durationUs));
+    }
+  }
+  return Math.min(1, Math.max(0, factor));
+}
+
+/** 交叉擦除：后段提前铺底，前段尾段向右收缩并露出后段。 */
 function wipeReveal(
   transitions: readonly Transition[],
   clip: Clip,
   timeUs: Us,
 ): { wipeIn: number; wipeOut: number } {
-  let wipeIn = 1;
+  const wipeIn = 1;
   let wipeOut = 1;
   for (const transition of transitions) {
-    if (transition.type !== 'wipe') continue;
-    if (transition.toClipId === clip.id) {
-      const elapsed = timeUs - clip.timelineStartUs;
-      wipeIn = Math.min(wipeIn, Math.max(0, Math.min(1, elapsed / transition.durationUs)));
-    }
-    if (transition.fromClipId === clip.id) {
-      const remaining = clip.timelineStartUs + clip.durationUs - timeUs;
-      wipeOut = Math.min(wipeOut, Math.max(0, Math.min(1, remaining / transition.durationUs)));
-    }
+    if (transition.type !== 'wipe' || transition.fromClipId !== clip.id) continue;
+    const remaining = clip.timelineStartUs + clip.durationUs - timeUs;
+    wipeOut = Math.min(wipeOut, Math.max(0, Math.min(1, remaining / transition.durationUs)));
   }
   return { wipeIn, wipeOut };
 }
@@ -163,9 +184,22 @@ export function evaluateFrame(doc: ProjectDoc, timeUs: Us): CompositionFrame {
     const clips = [...track.clips].sort(
       (a, b) => a.timelineStartUs - b.timelineStartUs || a.layerOrder - b.layerOrder,
     );
+    const trackLayers: { layer: FrameLayer; cross: boolean; timelineStartUs: Us }[] = [];
+
     for (const clip of clips) {
-      if (!isClipActive(clip, timeUs)) continue;
-      const sourceTimeUs = clipSourceTimeUs(clip, timeUs);
+      const leadInUs = incomingCrossTransitionUs(sequence.transitions, clip);
+      const cross = sequence.transitions.some(
+        (transition) =>
+          (transition.type === 'dissolve' || transition.type === 'wipe') &&
+          (transition.fromClipId === clip.id || transition.toClipId === clip.id),
+      );
+      const renderStartUs = clip.timelineStartUs - leadInUs;
+      if (!isClipActive(clip, timeUs, renderStartUs)) continue;
+      const sourceTimeUs = clipSourceTimeUs(clip, timeUs, renderStartUs);
+      // 关键帧时间相对片段起点；转场提前段夹在 0，保持首帧值。
+      const keyframeTimeUs = Math.max(0, Math.min(clip.durationUs, timeUs - clip.timelineStartUs));
+      const animated = clip.kind === 'media' && hasTransformKeyframes(clip);
+      const transform = animated ? animatedTransform(clip, keyframeTimeUs) : clip.transform;
 
       if (track.kind !== 'audio') {
         const asset = clip.assetId
@@ -181,20 +215,25 @@ export function evaluateFrame(doc: ProjectDoc, timeUs: Us): CompositionFrame {
                 : asset?.kind === 'image'
                   ? 'image'
                   : 'video';
-        layers.push({
-          clipId: clip.id,
-          trackId: track.id,
-          trackIndex: track.index,
-          kind,
-          assetId: clip.assetId,
-          transform: clip.transform,
-          fit: clip.fit,
-          opacity: clip.transform.opacity * transitionFactor(sequence.transitions, clip, timeUs),
-          ...wipeReveal(sequence.transitions, clip, timeUs),
-          sourceTimeUs,
-          text: clip.kind === 'subtitle' ? subtitleText(clip) : clip.text,
-          color: clip.color,
-          effects: clip.effects,
+        trackLayers.push({
+          cross,
+          timelineStartUs: clip.timelineStartUs,
+          layer: {
+            clipId: clip.id,
+            trackId: track.id,
+            trackIndex: track.index,
+            kind,
+            assetId: clip.assetId,
+            transform,
+            fit: clip.fit,
+            opacity: transform.opacity * transitionFactor(sequence.transitions, clip, timeUs),
+            ...wipeReveal(sequence.transitions, clip, timeUs),
+            sourceTimeUs,
+            text: clip.kind === 'subtitle' ? subtitleText(clip) : clip.text,
+            color: clip.color,
+            effects: clip.effects,
+            masks: clip.masks.map((mask) => animatedMask(mask, keyframeTimeUs)),
+          },
         });
       }
 
@@ -205,13 +244,23 @@ export function evaluateFrame(doc: ProjectDoc, timeUs: Us): CompositionFrame {
             trackId: track.id,
             trackIndex: track.index,
             assetId: clip.assetId,
-            volume: clip.volume * track.gain,
+            volume:
+              clip.volume *
+              track.gain *
+              audioTransitionFactor(sequence.transitions, clip, timeUs, renderStartUs),
             muted: track.muted,
             sourceTimeUs,
           });
         }
       }
     }
+
+    // 连续交叉转场按时间倒序铺底：C → B → A，保证每对相邻片段都是后段在下。
+    trackLayers.sort((a, b) => {
+      if (a.cross !== b.cross) return a.cross ? -1 : 1;
+      return a.cross ? b.timelineStartUs - a.timelineStartUs : 0;
+    });
+    for (const entry of trackLayers) layers.push(entry.layer);
   }
 
   return {

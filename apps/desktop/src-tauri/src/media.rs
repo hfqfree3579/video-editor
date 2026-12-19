@@ -454,6 +454,95 @@ pub struct RenderEffect {
 
 #[derive(Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
+pub struct RenderKeyframePoint {
+    pub t_us: i64,
+    pub value: f64,
+    #[serde(default)]
+    pub interp: String,
+}
+
+/// 变换关键帧；时间相对图层起点（转场提前段已计入）。
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TransformKeyframes {
+    #[serde(default)]
+    pub x: Vec<RenderKeyframePoint>,
+    #[serde(default)]
+    pub y: Vec<RenderKeyframePoint>,
+    #[serde(default)]
+    pub scale: Vec<RenderKeyframePoint>,
+    #[serde(default)]
+    pub rotation_deg: Vec<RenderKeyframePoint>,
+    #[serde(default)]
+    pub opacity: Vec<RenderKeyframePoint>,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderMaskPoint {
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderMaskSize {
+    pub width: f64,
+    pub height: f64,
+}
+
+/// 蒙版参数关键帧；时间相对图层起点，geq 内以 T 求值。
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MaskKeyframes {
+    #[serde(default)]
+    pub x: Vec<RenderKeyframePoint>,
+    #[serde(default)]
+    pub y: Vec<RenderKeyframePoint>,
+    #[serde(default)]
+    pub width: Vec<RenderKeyframePoint>,
+    #[serde(default)]
+    pub height: Vec<RenderKeyframePoint>,
+    #[serde(default)]
+    pub rotation_deg: Vec<RenderKeyframePoint>,
+    #[serde(default)]
+    pub feather: Vec<RenderKeyframePoint>,
+    #[serde(default)]
+    pub expansion: Vec<RenderKeyframePoint>,
+    #[serde(default)]
+    pub opacity: Vec<RenderKeyframePoint>,
+}
+
+/// 蒙版；坐标与尺寸归一化到图层画面。
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderMask {
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub points: Vec<RenderMaskPoint>,
+    pub position: RenderMaskPoint,
+    pub size: RenderMaskSize,
+    #[serde(default)]
+    pub rotation_deg: f64,
+    #[serde(default)]
+    pub feather: f64,
+    #[serde(default)]
+    pub expansion: f64,
+    #[serde(default = "one")]
+    pub opacity: f64,
+    #[serde(default)]
+    pub inverted: bool,
+    #[serde(default)]
+    pub keyframes: Option<MaskKeyframes>,
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct RenderLayer {
     /// video / image / solid / text
     pub kind: String,
@@ -472,6 +561,10 @@ pub struct RenderLayer {
     pub text: Option<RenderTextSpec>,
     #[serde(default)]
     pub effects: Vec<RenderEffect>,
+    #[serde(default)]
+    pub transform_keyframes: Option<TransformKeyframes>,
+    #[serde(default)]
+    pub masks: Vec<RenderMask>,
     #[serde(default)]
     pub fade_in_us: i64,
     #[serde(default)]
@@ -771,11 +864,66 @@ fn text_layer_filter(
     Ok((drawtext, text_file))
 }
 
+/// 把关键帧点编译成 FFmpeg 时间表达式；返回 None 表示该参数不参与动画。
+/// offset_us 用于全局时间轴（overlay 的 t），图层内滤镜传 0。
+fn keyframe_expr(
+    points: &[RenderKeyframePoint],
+    duration_us: i64,
+    time_var: &str,
+    offset_us: i64,
+) -> Option<String> {
+    if points.is_empty() {
+        return None;
+    }
+    let mut sorted = points.to_vec();
+    sorted.sort_by(|a, b| a.t_us.cmp(&b.t_us));
+    let duration = (duration_us.max(0) as f64) / 1_000_000.0;
+    let offset = (offset_us.max(0) as f64) / 1_000_000.0;
+    let local = format!("(min(max(({time_var}-{offset:.6}),0),{duration:.6}))");
+    let last = sorted.last()?;
+    if sorted.len() == 1 {
+        return Some(format!("{:.6}", last.value));
+    }
+    let mut expr = format!("{:.6}", last.value);
+    for pair in sorted.windows(2).rev() {
+        let from = &pair[0];
+        let to = &pair[1];
+        let from_t = from.t_us as f64 / 1_000_000.0;
+        let to_t = to.t_us as f64 / 1_000_000.0;
+        let span = (to_t - from_t).max(0.000001);
+        let ratio = format!("(({local}-{from_t:.6})/{span:.6})");
+        let eased = match from.interp.as_str() {
+            "easeIn" => format!("(({ratio})*({ratio}))"),
+            "easeOut" => format!("(1-(1-({ratio}))*(1-({ratio})))"),
+            "easeInOut" | "bezier" => format!("(({ratio})*({ratio})*(3-2*({ratio})))"),
+            _ => ratio,
+        };
+        let value = format!(
+            "{:.6}+({:.6}-{:.6})*({eased})",
+            from.value, to.value, from.value
+        );
+        expr = format!("if(lt({local},{to_t:.6}),{value},{expr})");
+    }
+    Some(expr)
+}
+
+fn transform_keyframes(layer: &RenderLayer) -> Option<&TransformKeyframes> {
+    layer.transform_keyframes.as_ref()
+}
+
 /// 生成缩放/裁切/旋转/效果/透明度/淡入淡出滤镜链（不含时间与叠加）。
 fn visual_filters(layer: &RenderLayer, plan: &RenderPlan) -> Result<String, String> {
     let speed = layer.speed_num as f64 / layer.speed_den.max(1) as f64;
-    let target_w = even(plan.width as f64 * layer.transform.scale);
-    let target_h = even(plan.height as f64 * layer.transform.scale);
+    // 缩放关键帧代替静态缩放：先按 1.0 铺满基准框，再逐帧缩放。
+    let scale_kf = transform_keyframes(layer)
+        .and_then(|kf| keyframe_expr(&kf.scale, layer.duration_us, "t", 0));
+    let base_scale = if scale_kf.is_some() {
+        1.0
+    } else {
+        layer.transform.scale
+    };
+    let target_w = even(plan.width as f64 * base_scale);
+    let target_h = even(plan.height as f64 * base_scale);
 
     let mut parts: Vec<String> = vec!["setpts=PTS-STARTPTS".into()];
     if (speed - 1.0).abs() > 0.0001 {
@@ -806,7 +954,22 @@ fn visual_filters(layer: &RenderLayer, plan: &RenderPlan) -> Result<String, Stri
             ));
         }
     }
-    if layer.transform.rotation_deg.abs() > 0.01 {
+    if let Some(expr) = &scale_kf {
+        let scale_expr = format!("max(0.05,({expr}))");
+        parts.push(format!(
+            "scale=w='trunc(iw*({scale_expr})/2)*2':h='trunc(ih*({scale_expr})/2)*2':eval=frame"
+        ));
+    }
+    // 蒙版在旋转前按图层本地坐标裁切，与预览的“先蒙版再旋转”一致。
+    if let Some(mask) = mask_filter(layer) {
+        parts.push("format=rgba".into());
+        parts.push(mask);
+    }
+    let rotation_kf = transform_keyframes(layer)
+        .and_then(|kf| keyframe_expr(&kf.rotation_deg, layer.duration_us, "t", 0));
+    if let Some(expr) = rotation_kf {
+        parts.push(format!("rotate='({expr})*PI/180':fillcolor=black@0"));
+    } else if layer.transform.rotation_deg.abs() > 0.01 {
         let radians = layer.transform.rotation_deg * std::f64::consts::PI / 180.0;
         parts.push(format!("rotate={radians:.6}:fillcolor=black@0"));
     }
@@ -815,7 +978,9 @@ fn visual_filters(layer: &RenderLayer, plan: &RenderPlan) -> Result<String, Stri
         parts.push(effects);
     }
     parts.push("format=rgba".into());
-    if layer.transform.opacity < 0.999 {
+    let opacity_kf = transform_keyframes(layer)
+        .and_then(|kf| keyframe_expr(&kf.opacity, layer.duration_us, "T", 0));
+    if opacity_kf.is_none() && layer.transform.opacity < 0.999 {
         parts.push(format!(
             "colorchannelmixer=aa={:.4}",
             layer.transform.opacity.clamp(0.0, 1.0)
@@ -835,13 +1000,14 @@ fn visual_filters(layer: &RenderLayer, plan: &RenderPlan) -> Result<String, Stri
             layer.fade_out_us as f64 / 1_000_000.0
         ));
     }
-    if let Some(wipe) = wipe_filter(layer) {
-        parts.push(wipe);
+    if let Some(alpha) = alpha_filter(layer, opacity_kf.as_deref()) {
+        parts.push(alpha);
     }
     Ok(parts.join(","))
 }
 
-fn wipe_filter(layer: &RenderLayer) -> Option<String> {
+/// 擦除遮罩表达式（不含 geq 包装）；无擦除时返回 None。
+fn wipe_alpha_expression(layer: &RenderLayer) -> Option<String> {
     if layer.wipe_in_us <= 0 && layer.wipe_out_us <= 0 {
         return None;
     }
@@ -867,9 +1033,169 @@ fn wipe_filter(layer: &RenderLayer) -> Option<String> {
     } else {
         reveal_out
     };
+    Some(expression)
+}
+
+/// 蒙版参数取值：有关键帧时编译成 T 表达式，否则用静态值。
+fn mask_field_expr(
+    points: Option<&Vec<RenderKeyframePoint>>,
+    fallback: f64,
+    duration_us: i64,
+) -> String {
+    points
+        .and_then(|list| keyframe_expr(list, duration_us, "T", 0))
+        .unwrap_or_else(|| format!("{fallback:.6}"))
+}
+
+/// 单个蒙版的 alpha 表达式；坐标归一化到当前图层帧（W/H）。
+fn mask_alpha_expr(mask: &RenderMask, duration_us: i64) -> Option<String> {
+    let kf = mask.keyframes.as_ref();
+    let opacity = format!(
+        "max(0,min(1,{}))",
+        mask_field_expr(
+            kf.map(|item| &item.opacity),
+            mask.opacity.clamp(0.0, 1.0),
+            duration_us
+        )
+    );
+    let feather = format!(
+        "max(0,min(1,{}))",
+        mask_field_expr(
+            kf.map(|item| &item.feather),
+            mask.feather.clamp(0.0, 1.0),
+            duration_us
+        )
+    );
+    let expansion = format!(
+        "min(1,max(-1,{}))",
+        mask_field_expr(
+            kf.map(|item| &item.expansion),
+            mask.expansion.clamp(-1.0, 1.0),
+            duration_us
+        )
+    );
+    let mask_width = format!(
+        "max(0,min(1,{}))",
+        mask_field_expr(
+            kf.map(|item| &item.width),
+            mask.size.width.clamp(0.0, 1.0),
+            duration_us
+        )
+    );
+    let mask_height = format!(
+        "max(0,min(1,{}))",
+        mask_field_expr(
+            kf.map(|item| &item.height),
+            mask.size.height.clamp(0.0, 1.0),
+            duration_us
+        )
+    );
+    let position_x = format!(
+        "max(0,min(1,{}))",
+        mask_field_expr(
+            kf.map(|item| &item.x),
+            mask.position.x.clamp(0.0, 1.0),
+            duration_us
+        )
+    );
+    let position_y = format!(
+        "max(0,min(1,{}))",
+        mask_field_expr(
+            kf.map(|item| &item.y),
+            mask.position.y.clamp(0.0, 1.0),
+            duration_us
+        )
+    );
+    let rotation = mask_field_expr(kf.map(|item| &item.rotation_deg), mask.rotation_deg, duration_us);
+
+    let alpha = match mask.kind.as_str() {
+        "rectangle" | "ellipse" => {
+            let half_w = format!("max(1,(({mask_width})/2+({expansion}))*W)");
+            let half_h = format!("max(1,(({mask_height})/2+({expansion}))*H)");
+            let cx = format!("({position_x})*W");
+            let cy = format!("({position_y})*H");
+            let theta = format!("({rotation})*PI/180");
+            let cos = format!("cos({theta})");
+            let sin = format!("sin({theta})");
+            let local_x = format!("((X-({cx}))*{cos}+(Y-({cy}))*{sin})");
+            let local_y = format!("(-(X-({cx}))*{sin}+(Y-({cy}))*{cos})");
+            let distance = if mask.kind == "rectangle" {
+                format!("max(abs({local_x})-{half_w},abs({local_y})-{half_h})")
+            } else {
+                let norm =
+                    format!("sqrt(pow(({local_x})/({half_w}),2)+pow(({local_y})/({half_h}),2))");
+                format!("(({norm})-1)*min({half_w},{half_h})")
+            };
+            format!("max(0,min(1,1-({distance})/max(0.000001,({feather})*min(W,H))))")
+        }
+        "linear-gradient" => {
+            let from = mask
+                .points
+                .first()
+                .cloned()
+                .unwrap_or(RenderMaskPoint { x: 0.5, y: 0.0 });
+            let to = mask
+                .points
+                .get(1)
+                .cloned()
+                .unwrap_or(RenderMaskPoint { x: 0.5, y: 1.0 });
+            let dx = to.x - from.x;
+            let dy = to.y - from.y;
+            let denom = (dx * dx + dy * dy).max(0.000001);
+            let projection = format!(
+                "min(1,max(0,((X/W-{:.6})*{dx:.6}+(Y/H-{:.6})*{dy:.6})/{denom:.6}))",
+                from.x, from.y
+            );
+            format!("min(1,max(0,(1-({projection}))/max(0.000001,{feather})))")
+        }
+        _ => return None,
+    };
+    let inverted = if mask.inverted {
+        format!("(1-({alpha}))")
+    } else {
+        alpha
+    };
+    Some(format!("({inverted})*{opacity}"))
+}
+
+/// 多蒙版取交集后乘到现有 alpha 上；无蒙版返回 None。
+fn mask_filter(layer: &RenderLayer) -> Option<String> {
+    let mut parts = Vec::new();
+    for mask in &layer.masks {
+        if let Some(expr) = mask_alpha_expr(mask, layer.duration_us) {
+            parts.push(expr);
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let expression = format!("alpha(X,Y)*{}", parts.join("*"));
     Some(format!(
         "geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='{expression}'"
     ))
+}
+
+/// 合成擦除遮罩与关键帧不透明度，输出单个 geq；两者都没有时返回 None。
+fn alpha_filter(layer: &RenderLayer, opacity: Option<&str>) -> Option<String> {
+    let wipe = wipe_alpha_expression(layer);
+    let expression = match (wipe, opacity) {
+        (Some(wipe), Some(opacity)) => {
+            format!("({wipe})*max(0,min(1,({opacity})))")
+        }
+        (Some(wipe), None) => wipe,
+        (None, Some(opacity)) => format!("alpha(X,Y)*max(0,min(1,({opacity})))"),
+        (None, None) => return None,
+    };
+    Some(format!(
+        "geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='{expression}'"
+    ))
+}
+
+/// 纯色/文字层没有关键帧，沿用简单的擦除遮罩。
+fn wipe_filter(layer: &RenderLayer) -> Option<String> {
+    wipe_alpha_expression(layer).map(|expression| {
+        format!("geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='{expression}'")
+    })
 }
 
 fn encoder_candidates(plan: &RenderPlan) -> Result<Vec<&'static str>, String> {
@@ -1008,8 +1334,15 @@ fn build_args(plan: &RenderPlan, encoder: &str) -> Result<(Vec<String>, Vec<Path
             }
             _ => unreachable!(),
         }
-        let x = format!("{:.6}*W-w/2", layer.transform.x.clamp(0.0, 1.0));
-        let y = format!("{:.6}*H-h/2", layer.transform.y.clamp(0.0, 1.0));
+        // 位置关键帧使用全局时间轴 t，需扣除图层起点；表达式含逗号，必须加单引号。
+        let x = transform_keyframes(layer)
+            .and_then(|kf| keyframe_expr(&kf.x, layer.duration_us, "t", layer.start_us))
+            .map(|expr| format!("'max(0,min(1,({expr})))*W-w/2'"))
+            .unwrap_or_else(|| format!("{:.6}*W-w/2", layer.transform.x.clamp(0.0, 1.0)));
+        let y = transform_keyframes(layer)
+            .and_then(|kf| keyframe_expr(&kf.y, layer.duration_us, "t", layer.start_us))
+            .map(|expr| format!("'max(0,min(1,({expr})))*H-h/2'"))
+            .unwrap_or_else(|| format!("{:.6}*H-h/2", layer.transform.y.clamp(0.0, 1.0)));
         let next = format!("base{}", index + 1);
         graph.push(format!(
             "[{base_label}][{label}]overlay=x={x}:y={y}:enable='between(t,{start},{end})'[{next}]"
@@ -1359,6 +1692,8 @@ mod tests {
                 },
                 crop: None,
                 label: "测试片段".into(),
+                transform_keyframes: None,
+            masks: Vec::new(),
                 text: None,
                 effects: Vec::new(),
                 fade_in_us: 0,
@@ -1436,6 +1771,8 @@ mod tests {
             },
             crop: None,
             label: "文字层".into(),
+            transform_keyframes: None,
+            masks: Vec::new(),
             text: Some(RenderTextSpec {
                 content: "测试文字\n第二行".into(),
                 font_family: "Microsoft YaHei".into(),
@@ -1471,6 +1808,525 @@ mod tests {
         let guard = TempFiles(temp_files.clone());
         drop(guard);
         assert!(temp_files.iter().all(|path| !path.exists()));
+    }
+
+    #[test]
+    fn build_args_maps_chroma_key_effect() {
+        let mut plan = base_plan("in.mp4", "out.mp4");
+        plan.layers[0].effects = vec![RenderEffect {
+            effect_type: "chroma-key".into(),
+            params: serde_json::json!({ "color": "#00ff00", "similarity": 0.2, "blend": 0.08 })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        }];
+        let (args, _) = build_args(&plan, "h264_mf").expect("args");
+        let joined = args.join(" ");
+        assert!(
+            joined.contains("chromakey=color=0x00ff00:similarity=0.200:blend=0.080"),
+            "抠像滤镜参数缺失：{joined}"
+        );
+    }
+
+    fn keyframe_point(t_us: i64, value: f64) -> RenderKeyframePoint {
+        RenderKeyframePoint {
+            t_us,
+            value,
+            interp: "linear".into(),
+        }
+    }
+
+    #[test]
+    fn build_args_maps_transform_keyframes() {
+        let mut plan = base_plan("in.mp4", "out.mp4");
+        plan.layers[0].transform_keyframes = Some(TransformKeyframes {
+            x: vec![keyframe_point(0, 0.2), keyframe_point(1_000_000, 0.8)],
+            y: vec![],
+            scale: vec![keyframe_point(0, 0.4), keyframe_point(1_000_000, 1.0)],
+            rotation_deg: vec![keyframe_point(0, 0.0), keyframe_point(1_000_000, 90.0)],
+            opacity: vec![keyframe_point(0, 0.2), keyframe_point(1_000_000, 1.0)],
+        });
+        let (args, _) = build_args(&plan, "h264_mf").expect("args");
+        let joined = args.join(" ");
+        assert!(joined.contains("scale=w='trunc(iw*"), "缺少动态缩放：{joined}");
+        assert!(joined.contains("rotate='("), "缺少动态旋转：{joined}");
+        assert!(joined.contains("geq="), "缺少关键帧透明度：{joined}");
+        assert!(
+            joined.contains("overlay=x='max(0,min(1,"),
+            "缺少位置关键帧表达式：{joined}"
+        );
+        assert!(
+            !joined.contains("colorchannelmixer=aa"),
+            "关键帧透明度不应再叠加静态透明度：{joined}"
+        );
+    }
+
+    #[test]
+    fn export_chroma_key_removes_green_screen() {
+        let ffmpeg = bin("ffmpeg.exe");
+        if !ffmpeg.is_file() {
+            eprintln!("跳过：resources/bin 下缺少 ffmpeg");
+            return;
+        }
+        let dir = std::env::temp_dir().join("videostudio-media-chroma");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("创建测试目录");
+        let green = dir.join("green.png");
+        let green_text = green.to_string_lossy().to_string();
+        assert!(base_command(&ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=green:s=320x180:d=1",
+                "-frames:v",
+                "1",
+                &green_text,
+            ])
+            .status()
+            .expect("生成绿幕图片")
+            .success());
+
+        let render = |keyed: bool| -> (u8, u8, u8) {
+            let output = dir.join(if keyed { "keyed.mp4" } else { "plain.mp4" });
+            let output_text = output.to_string_lossy().to_string();
+            let mut plan = base_plan("unused", &output_text);
+            plan.duration_us = 1_000_000;
+            plan.audio.clear();
+
+            let mut base = plan.layers[0].clone();
+            base.kind = "solid".into();
+            base.path = None;
+            base.color = Some("#ff0000".into());
+            base.start_us = 0;
+            base.duration_us = 1_000_000;
+            base.label = "红色底".into();
+            base.effects.clear();
+
+            let mut overlay = base.clone();
+            overlay.kind = "image".into();
+            overlay.path = Some(green_text.clone());
+            overlay.color = None;
+            overlay.label = "绿幕层".into();
+            if keyed {
+                overlay.effects = vec![RenderEffect {
+                    effect_type: "chroma-key".into(),
+                    params: serde_json::json!({
+                        "color": "#008000",
+                        "similarity": 0.2,
+                        "blend": 0.1
+                    })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+                }];
+            }
+            plan.layers = vec![base, overlay];
+
+            let state = ExportState::default();
+            run_ffmpeg_with(&ffmpeg, &plan, "libopenh264", &state, |_| {}).expect("抠像导出失败");
+
+            let frame = base_command(&ffmpeg)
+                .args([
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-ss",
+                    "0.5",
+                    "-i",
+                    &output_text,
+                    "-frames:v",
+                    "1",
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgb24",
+                    "pipe:1",
+                ])
+                .output()
+                .expect("抽取抠像帧");
+            assert!(frame.status.success(), "抠像抽帧失败");
+            assert_eq!(frame.stdout.len(), 320 * 180 * 3, "抠像抽帧尺寸异常");
+            let offset = (90 * 320 + 160) * 3;
+            (
+                frame.stdout[offset],
+                frame.stdout[offset + 1],
+                frame.stdout[offset + 2],
+            )
+        };
+
+        let (keyed_red, keyed_green, _) = render(true);
+        assert!(
+            keyed_red > 170 && keyed_green < 80,
+            "抠像后中心应露出红色底，实际 RGB=({keyed_red},{keyed_green},…)"
+        );
+        let (plain_red, plain_green, _) = render(false);
+        assert!(
+            plain_green > 90 && plain_red < 80,
+            "未抠像时绿幕层应覆盖红色底，实际 RGB=({plain_red},{plain_green},…)"
+        );
+    }
+
+    #[test]
+    fn build_args_maps_masks() {
+        let mut plan = base_plan("in.mp4", "out.mp4");
+        plan.layers[0].masks = vec![RenderMask {
+            kind: "rectangle".into(),
+            points: vec![],
+            position: RenderMaskPoint { x: 0.25, y: 0.5 },
+            size: RenderMaskSize {
+                width: 0.5,
+                height: 1.0,
+            },
+            rotation_deg: 15.0,
+            feather: 0.1,
+            expansion: 0.0,
+            opacity: 1.0,
+            inverted: false,
+            keyframes: None,
+        }];
+        let (args, _) = build_args(&plan, "h264_mf").expect("args");
+        let joined = args.join(" ");
+        assert!(joined.contains("geq="), "缺少蒙版 geq：{joined}");
+        assert!(
+            joined.contains("alpha(X,Y)*("),
+            "蒙版应乘到现有 alpha 上：{joined}"
+        );
+        assert!(joined.contains("abs("), "矩形蒙版缺少边界判断：{joined}");
+    }
+
+    #[test]
+    fn build_args_maps_mask_keyframes() {
+        let mut plan = base_plan("in.mp4", "out.mp4");
+        plan.layers[0].masks = vec![RenderMask {
+            kind: "rectangle".into(),
+            points: vec![],
+            position: RenderMaskPoint { x: 0.2, y: 0.5 },
+            size: RenderMaskSize {
+                width: 0.4,
+                height: 1.0,
+            },
+            rotation_deg: 0.0,
+            feather: 0.0,
+            expansion: 0.0,
+            opacity: 1.0,
+            inverted: false,
+            keyframes: Some(MaskKeyframes {
+                x: vec![keyframe_point(0, 0.2), keyframe_point(2_000_000, 0.8)],
+                ..Default::default()
+            }),
+        }];
+        let (args, _) = build_args(&plan, "h264_mf").expect("args");
+        let joined = args.join(" ");
+        assert!(joined.contains("geq="), "缺少蒙版 geq：{joined}");
+        assert!(
+            joined.contains("if(lt((min(max((T-"),
+            "蒙版关键帧应生成时间表达式：{joined}"
+        );
+    }
+
+    #[test]
+    fn export_mask_keyframes_move_window() {
+        let ffmpeg = bin("ffmpeg.exe");
+        if !ffmpeg.is_file() {
+            eprintln!("跳过：resources/bin 下缺少 ffmpeg");
+            return;
+        }
+        let dir = std::env::temp_dir().join("videostudio-media-mask-keyframes");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("创建测试目录");
+        let red = dir.join("red.png");
+        let red_text = red.to_string_lossy().to_string();
+        assert!(base_command(&ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=320x180:d=1",
+                "-frames:v",
+                "1",
+                &red_text,
+            ])
+            .status()
+            .expect("生成蒙版关键帧图片")
+            .success());
+
+        let output = dir.join("mask-keyframes.mp4");
+        let output_text = output.to_string_lossy().to_string();
+        let mut plan = base_plan("unused", &output_text);
+        plan.duration_us = 2_000_000;
+        plan.audio.clear();
+
+        let mut base = plan.layers[0].clone();
+        base.kind = "solid".into();
+        base.path = None;
+        base.color = Some("#000000".into());
+        base.start_us = 0;
+        base.duration_us = 2_000_000;
+        base.label = "黑色底".into();
+        base.effects.clear();
+        base.transform_keyframes = None;
+        base.masks.clear();
+
+        let mut overlay = base.clone();
+        overlay.kind = "image".into();
+        overlay.path = Some(red_text);
+        overlay.color = None;
+        overlay.label = "移动蒙版层".into();
+        overlay.masks = vec![RenderMask {
+            kind: "rectangle".into(),
+            points: vec![],
+            position: RenderMaskPoint { x: 0.2, y: 0.5 },
+            size: RenderMaskSize {
+                width: 0.4,
+                height: 1.0,
+            },
+            rotation_deg: 0.0,
+            feather: 0.0,
+            expansion: 0.0,
+            opacity: 1.0,
+            inverted: false,
+            keyframes: Some(MaskKeyframes {
+                x: vec![keyframe_point(0, 0.2), keyframe_point(2_000_000, 0.8)],
+                ..Default::default()
+            }),
+        }];
+        plan.layers = vec![base, overlay];
+
+        let state = ExportState::default();
+        run_ffmpeg_with(&ffmpeg, &plan, "libopenh264", &state, |_| {}).expect("蒙版关键帧导出失败");
+
+        let sample = |seek: &str, x: usize| -> u8 {
+            let frame = base_command(&ffmpeg)
+                .args([
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-ss",
+                    seek,
+                    "-i",
+                    &output_text,
+                    "-frames:v",
+                    "1",
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgb24",
+                    "pipe:1",
+                ])
+                .output()
+                .expect("抽取蒙版关键帧画面");
+            assert!(frame.status.success(), "{seek} 抽帧失败");
+            assert_eq!(frame.stdout.len(), 320 * 180 * 3, "抽帧尺寸异常");
+            frame.stdout[(90 * 320 + x) * 3]
+        };
+
+        // 蒙版窗口从左侧移动到右侧，采样点应随之变化。
+        assert!(sample("0.1", 64) > 150, "0.1s 蒙版应位于左侧");
+        assert!(sample("0.1", 256) < 60, "0.1s 右侧应被裁掉");
+        assert!(sample("1.9", 64) < 60, "1.9s 左侧应被裁掉");
+        assert!(sample("1.9", 256) > 150, "1.9s 蒙版应移动到右侧");
+    }
+
+    #[test]
+    fn export_mask_cuts_layer() {
+        let ffmpeg = bin("ffmpeg.exe");
+        if !ffmpeg.is_file() {
+            eprintln!("跳过：resources/bin 下缺少 ffmpeg");
+            return;
+        }
+        let dir = std::env::temp_dir().join("videostudio-media-mask");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("创建测试目录");
+        let red = dir.join("red.png");
+        let red_text = red.to_string_lossy().to_string();
+        assert!(base_command(&ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=320x180:d=1",
+                "-frames:v",
+                "1",
+                &red_text,
+            ])
+            .status()
+            .expect("生成蒙版测试图片")
+            .success());
+
+        let output = dir.join("mask.mp4");
+        let output_text = output.to_string_lossy().to_string();
+        let mut plan = base_plan("unused", &output_text);
+        plan.duration_us = 1_000_000;
+        plan.audio.clear();
+
+        let mut base = plan.layers[0].clone();
+        base.kind = "solid".into();
+        base.path = None;
+        base.color = Some("#000000".into());
+        base.start_us = 0;
+        base.duration_us = 1_000_000;
+        base.label = "黑色底".into();
+        base.effects.clear();
+        base.transform_keyframes = None;
+        base.masks.clear();
+
+        let mut overlay = base.clone();
+        overlay.kind = "image".into();
+        overlay.path = Some(red_text);
+        overlay.color = None;
+        overlay.label = "左半蒙版层".into();
+        overlay.masks = vec![RenderMask {
+            kind: "rectangle".into(),
+            points: vec![],
+            position: RenderMaskPoint { x: 0.25, y: 0.5 },
+            size: RenderMaskSize {
+                width: 0.5,
+                height: 1.0,
+            },
+            rotation_deg: 0.0,
+            feather: 0.0,
+            expansion: 0.0,
+            opacity: 1.0,
+            inverted: false,
+            keyframes: None,
+        }];
+        plan.layers = vec![base, overlay];
+
+        let state = ExportState::default();
+        run_ffmpeg_with(&ffmpeg, &plan, "libopenh264", &state, |_| {}).expect("蒙版导出失败");
+
+        let frame = base_command(&ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                "0.5",
+                "-i",
+                &output_text,
+                "-frames:v",
+                "1",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24",
+                "pipe:1",
+            ])
+            .output()
+            .expect("抽取蒙版画面");
+        assert!(frame.status.success(), "蒙版抽帧失败");
+        assert_eq!(frame.stdout.len(), 320 * 180 * 3, "蒙版抽帧尺寸异常");
+        let pixel = |x: usize| frame.stdout[(90 * 320 + x) * 3];
+        assert!(pixel(64) > 150, "蒙版左侧应保留红色，实际 {}", pixel(64));
+        assert!(pixel(256) < 60, "蒙版右侧应被裁掉，实际 {}", pixel(256));
+    }
+
+    #[test]
+    fn export_transform_keyframes_move_and_scale_pip() {
+        let ffmpeg = bin("ffmpeg.exe");
+        if !ffmpeg.is_file() {
+            eprintln!("跳过：resources/bin 下缺少 ffmpeg");
+            return;
+        }
+        let dir = std::env::temp_dir().join("videostudio-media-keyframes");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("创建测试目录");
+        let red = dir.join("red.png");
+        let red_text = red.to_string_lossy().to_string();
+        assert!(base_command(&ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=320x180:d=1",
+                "-frames:v",
+                "1",
+                &red_text,
+            ])
+            .status()
+            .expect("生成画中画图片")
+            .success());
+
+        let output = dir.join("keyframes.mp4");
+        let output_text = output.to_string_lossy().to_string();
+        let mut plan = base_plan("unused", &output_text);
+        plan.duration_us = 2_000_000;
+        plan.audio.clear();
+
+        let mut base = plan.layers[0].clone();
+        base.kind = "solid".into();
+        base.path = None;
+        base.color = Some("#000000".into());
+        base.start_us = 0;
+        base.duration_us = 2_000_000;
+        base.label = "黑色底".into();
+        base.effects.clear();
+        base.transform_keyframes = None;
+
+        let mut pip = base.clone();
+        pip.kind = "image".into();
+        pip.path = Some(red_text);
+        pip.color = None;
+        pip.label = "动画画中画".into();
+        pip.transform.x = 0.2;
+        pip.transform.y = 0.5;
+        pip.transform.scale = 0.3;
+        pip.transform_keyframes = Some(TransformKeyframes {
+            x: vec![keyframe_point(0, 0.2), keyframe_point(2_000_000, 0.8)],
+            scale: vec![keyframe_point(0, 0.2), keyframe_point(2_000_000, 0.5)],
+            ..Default::default()
+        });
+        plan.layers = vec![base, pip];
+
+        let state = ExportState::default();
+        run_ffmpeg_with(&ffmpeg, &plan, "libopenh264", &state, |_| {}).expect("关键帧导出失败");
+
+        let sample = |seek: &str, x: usize| -> u8 {
+            let frame = base_command(&ffmpeg)
+                .args([
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-ss",
+                    seek,
+                    "-i",
+                    &output_text,
+                    "-frames:v",
+                    "1",
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgb24",
+                    "pipe:1",
+                ])
+                .output()
+                .expect("抽取关键帧画面");
+            assert!(frame.status.success(), "{seek} 抽帧失败");
+            assert_eq!(frame.stdout.len(), 320 * 180 * 3, "抽帧尺寸异常");
+            frame.stdout[(90 * 320 + x) * 3]
+        };
+
+        assert!(sample("0.1", 64) > 150, "0.1s 画中画应位于左侧");
+        assert!(sample("0.1", 256) < 60, "0.1s 右侧不应有画中画");
+        assert!(sample("1.9", 64) < 60, "1.9s 左侧不应有画中画");
+        assert!(sample("1.9", 256) > 150, "1.9s 画中画应移动到右侧");
     }
 
     #[test]
@@ -1530,6 +2386,8 @@ mod tests {
             },
             crop: None,
             label: "纯色层".into(),
+            transform_keyframes: None,
+            masks: Vec::new(),
             text: None,
             effects: Vec::new(),
             fade_in_us: 0,
@@ -1561,6 +2419,8 @@ mod tests {
                 bottom: 0.0,
             }),
             label: "图片层".into(),
+            transform_keyframes: None,
+            masks: Vec::new(),
             text: None,
             effects: Vec::new(),
             fade_in_us: 0,
@@ -1653,6 +2513,8 @@ mod tests {
             },
             crop: None,
             label: "中文字幕".into(),
+            transform_keyframes: None,
+            masks: Vec::new(),
             text: Some(RenderTextSpec {
                 content: "阶段二文字导出".into(),
                 font_family: "Microsoft YaHei".into(),
@@ -1695,6 +2557,119 @@ mod tests {
         assert!(text.contains("codec_name=h264"), "文字层导出缺少 H.264：{text}");
         assert!(text.contains("codec_name=aac"), "文字层导出缺少 AAC：{text}");
         assert!(fs::metadata(&output).expect("输出不存在").len() > 0);
+    }
+
+    #[test]
+    fn export_cross_transitions_and_check_middle_frames() {
+        let ffmpeg = bin("ffmpeg.exe");
+        let ffprobe = bin("ffprobe.exe");
+        if !ffmpeg.is_file() || !ffprobe.is_file() {
+            eprintln!("跳过：resources/bin 下缺少 ffmpeg/ffprobe");
+            return;
+        }
+        let dir = std::env::temp_dir().join("videostudio-media-cross-transitions");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("创建测试目录");
+
+        for kind in ["dissolve", "wipe"] {
+            let output = dir.join(format!("{kind}.mp4"));
+            let output_text = output.to_string_lossy().to_string();
+            let mut plan = base_plan("unused", &output_text);
+            plan.audio.clear();
+
+            let mut first = plan.layers[0].clone();
+            first.kind = "solid".into();
+            first.path = None;
+            first.color = Some("#ff0000".into());
+            first.start_us = 0;
+            first.duration_us = 1_000_000;
+            first.label = "前段红色".into();
+            if kind == "dissolve" {
+                first.fade_out_us = 400_000;
+            } else {
+                first.wipe_out_us = 400_000;
+            }
+
+            let mut second = first.clone();
+            second.color = Some("#0000ff".into());
+            second.start_us = 600_000;
+            second.duration_us = 1_400_000;
+            second.label = "后段蓝色提前铺底".into();
+            second.fade_out_us = 0;
+            second.wipe_out_us = 0;
+            plan.layers = vec![second, first];
+
+            let state = ExportState::default();
+            run_ffmpeg_with(&ffmpeg, &plan, "libopenh264", &state, |_| {})
+                .expect("交叉转场导出失败");
+
+            let probe = base_command(&ffprobe)
+                .args([
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "stream=codec_name",
+                    "-of",
+                    "default=nw=1",
+                    &output_text,
+                ])
+                .output()
+                .expect("运行 ffprobe");
+            let metadata = String::from_utf8_lossy(&probe.stdout);
+            assert!(metadata.contains("codec_name=h264"), "{kind} 输出缺少 H.264：{metadata}");
+            assert!(metadata.contains("codec_name=aac"), "{kind} 输出缺少 AAC：{metadata}");
+
+            let frame = base_command(&ffmpeg)
+                .args([
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-ss",
+                    "0.8",
+                    "-i",
+                    &output_text,
+                    "-frames:v",
+                    "1",
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgb24",
+                    "pipe:1",
+                ])
+                .output()
+                .expect("抽取转场中间帧");
+            assert!(frame.status.success(), "{kind} 抽帧失败");
+            assert_eq!(frame.stdout.len(), 320 * 180 * 3, "{kind} 抽帧尺寸异常");
+            let pixel = |x: usize, y: usize| {
+                let offset = (y * 320 + x) * 3;
+                (
+                    frame.stdout[offset],
+                    frame.stdout[offset + 1],
+                    frame.stdout[offset + 2],
+                )
+            };
+
+            if kind == "dissolve" {
+                let (red, green, blue) = pixel(160, 90);
+                assert!(
+                    (70..=185).contains(&red)
+                        && (70..=185).contains(&blue)
+                        && green < 70,
+                    "溶解中间帧应混合红蓝两色，实际 RGB=({red},{green},{blue})"
+                );
+            } else {
+                let left = pixel(80, 90);
+                let right = pixel(240, 90);
+                assert!(
+                    left.0 > 180 && left.2 < 70,
+                    "擦除中间帧左侧应保留前段红色，实际 RGB={left:?}"
+                );
+                assert!(
+                    right.2 > 180 && right.0 < 70,
+                    "擦除中间帧右侧应露出后段蓝色，实际 RGB={right:?}"
+                );
+            }
+        }
     }
 
     #[test]

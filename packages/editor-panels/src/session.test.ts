@@ -110,6 +110,42 @@ describe('编辑器会话', () => {
     expect(session.state.getState().message).toContain('已锁定');
   });
 
+  it('把图片作为贴纸：放到上层轨道并套用小窗变换', () => {
+    const session = createSession();
+    const asset = createMediaAsset({
+      kind: 'image',
+      name: 'sticker.png',
+      path: 'sticker.png',
+      durationUs: 5 * SEC,
+      probe: null,
+    });
+    session.store.getState().dispatch(addAssetCommand(asset));
+
+    session.addSticker(asset.id);
+
+    const doc = session.store.getState().doc;
+    const sequence = activeSequence(doc);
+    const track = sequence.tracks.find((item) => item.clips.some((clip) => clip.assetId === asset.id))!;
+    expect(track.index).toBeGreaterThan(0);
+    const clip = track.clips.find((item) => item.assetId === asset.id)!;
+    expect(clip.label).toContain('贴纸');
+    expect(clip.transform.scale).toBeCloseTo(0.3);
+    expect(clip.transform.x).toBeCloseTo(0.5);
+    expect(session.store.getState().selection.clipId).toBe(clip.id);
+  });
+
+  it('非图片素材不能作为贴纸', () => {
+    const session = createSession();
+    const assetId = addVideoAsset(session);
+
+    session.addSticker(assetId);
+
+    expect(session.state.getState().message).toContain('图片素材');
+    expect(
+      activeSequence(session.store.getState().doc).tracks.every((track) => track.clips.length === 0),
+    ).toBe(true);
+  });
+
   it('把素材加到时间轴：落在对应轨道、创建片段并选中', () => {
     const session = createSession();
     const assetId = addVideoAsset(session);
@@ -469,5 +505,18 @@ describe('编辑器会话', () => {
     session.removeTransition(transitions[0]!.id);
     transitions = activeSequence(session.store.getState().doc).transitions;
     expect(transitions).toHaveLength(0);
+
+    session.addDissolveTransition(first.id, 200_000);
+    transitions = activeSequence(session.store.getState().doc).transitions;
+    expect(transitions).toHaveLength(1);
+    expect(transitions[0]).toMatchObject({
+      type: 'dissolve',
+      fromClipId: first.id,
+      toClipId: second.id,
+    });
+    expect(session.state.getState().message).toBe('已添加溶解转场');
+
+    session.removeTransition(transitions[0]!.id);
+    expect(activeSequence(session.store.getState().doc).transitions).toHaveLength(0);
   });
 });

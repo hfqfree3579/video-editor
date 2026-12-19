@@ -428,7 +428,13 @@ export function TimelinePanel({ session }: TimelinePanelProps): ReactElement {
                           <span
                             key={transition.id}
                             className="vs-clip__transition"
-                            title={`淡入淡出 ${(transition.durationUs / 1_000_000).toFixed(2)} 秒`}
+                            title={`${
+                              transition.type === 'wipe'
+                                ? '擦除'
+                                : transition.type === 'dissolve'
+                                  ? '溶解'
+                                  : '淡入淡出'
+                            } ${(transition.durationUs / 1_000_000).toFixed(2)} 秒`}
                           >
                             ⇄
                           </span>

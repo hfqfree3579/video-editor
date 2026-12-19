@@ -209,7 +209,7 @@ describe('渲染计划', () => {
     expect(plan.audio[1]!.fadeInUs).toBe(400_000);
   });
 
-  it('擦除转场生成擦除时长，不再降级为淡入淡出', () => {
+  it('擦除转场让后段提前铺底，前段通过擦除露出后段', () => {
     const doc = createProject();
     const asset = withVideoAsset(doc);
     const sequence = activeSequence(doc);
@@ -237,13 +237,29 @@ describe('渲染计划', () => {
     });
     const { plan, warnings } = buildRenderPlan(doc, presetOf(doc), 'out.mp4');
     expect(warnings).toEqual([]);
-    expect(plan.layers[0]!.wipeOutUs).toBe(200_000);
-    expect(plan.layers[0]!.fadeOutUs).toBe(0);
-    expect(plan.layers[1]!.wipeInUs).toBe(200_000);
-    expect(plan.layers[1]!.fadeInUs).toBe(0);
+    expect(plan.layers.map((layer) => layer.startUs)).toEqual([800_000, 0]);
+    expect(plan.layers[0]).toMatchObject({
+      startUs: 800_000,
+      durationUs: 1_200_000,
+      wipeInUs: 0,
+      wipeOutUs: 0,
+      fadeInUs: 0,
+    });
+    expect(plan.layers[1]).toMatchObject({
+      startUs: 0,
+      durationUs: 1_000_000,
+      wipeOutUs: 200_000,
+      fadeOutUs: 0,
+    });
+    expect(plan.audio[1]).toMatchObject({
+      startUs: 800_000,
+      durationUs: 1_200_000,
+      fadeInUs: 0,
+      fadeOutUs: 0,
+    });
   });
 
-  it('溶解转场明确告警并跳过', () => {
+  it('溶解转场生成前后重叠、前段淡出与音频交叉淡变', () => {
     const doc = createProject();
     const asset = withVideoAsset(doc);
     const sequence = activeSequence(doc);
@@ -269,8 +285,211 @@ describe('渲染计划', () => {
       toClipId: second.id,
       alignment: 'center',
     });
-    const { warnings } = buildRenderPlan(doc, presetOf(doc), 'out.mp4');
-    expect(warnings.some((item) => item.includes('溶解'))).toBe(true);
+    const { plan, warnings } = buildRenderPlan(doc, presetOf(doc), 'out.mp4');
+    expect(warnings).toEqual([]);
+    expect(plan.layers.map((layer) => layer.startUs)).toEqual([800_000, 0]);
+    expect(plan.layers[0]).toMatchObject({
+      startUs: 800_000,
+      durationUs: 1_200_000,
+      fadeInUs: 0,
+      fadeOutUs: 0,
+    });
+    expect(plan.layers[1]).toMatchObject({
+      startUs: 0,
+      durationUs: 1_000_000,
+      fadeInUs: 0,
+      fadeOutUs: 200_000,
+    });
+    expect(plan.audio[0]).toMatchObject({
+      startUs: 0,
+      durationUs: 1_000_000,
+      fadeInUs: 0,
+      fadeOutUs: 200_000,
+    });
+    expect(plan.audio[1]).toMatchObject({
+      startUs: 800_000,
+      durationUs: 1_200_000,
+      fadeInUs: 200_000,
+      fadeOutUs: 0,
+    });
+  });
+
+  it('连续交叉转场按后段到前段生成叠加顺序', () => {
+    const doc = createProject();
+    const sequence = activeSequence(doc);
+    const first = createClip({
+      timelineStartUs: 0,
+      durationUs: 1_000_000,
+      kind: 'solid',
+      label: 'A',
+    });
+    const second = createClip({
+      timelineStartUs: 1_000_000,
+      durationUs: 1_000_000,
+      kind: 'solid',
+      label: 'B',
+    });
+    const third = createClip({
+      timelineStartUs: 2_000_000,
+      durationUs: 1_000_000,
+      kind: 'solid',
+      label: 'C',
+    });
+    sequence.tracks[0]!.clips.push(first, second, third);
+    sequence.transitions.push(
+      {
+        id: 'trs_chain_dissolve',
+        type: 'dissolve',
+        durationUs: 200_000,
+        params: {},
+        fromClipId: first.id,
+        toClipId: second.id,
+        alignment: 'center',
+      },
+      {
+        id: 'trs_chain_wipe',
+        type: 'wipe',
+        durationUs: 200_000,
+        params: {},
+        fromClipId: second.id,
+        toClipId: third.id,
+        alignment: 'center',
+      },
+    );
+
+    const { plan, warnings } = buildRenderPlan(doc, presetOf(doc), 'out.mp4');
+    expect(warnings).toEqual([]);
+    expect(plan.layers.map((layer) => layer.label)).toEqual(['C', 'B', 'A']);
+    expect(plan.layers.map((layer) => layer.startUs)).toEqual([1_800_000, 800_000, 0]);
+  });
+
+  it('蒙版进入渲染计划，暂不支持的类型明确告警', () => {
+    const doc = createProject();
+    const asset = withVideoAsset(doc);
+    const clip = createClip({
+      kind: 'media',
+      assetId: asset.id,
+      timelineStartUs: 0,
+      durationUs: 2_000_000,
+    });
+    clip.masks = [
+      {
+        id: 'msk_1',
+        type: 'rectangle',
+        points: [],
+        position: { x: 0.5, y: 0.5 },
+        size: { width: 0.5, height: 0.4 },
+        rotationDeg: 15,
+        feather: 0.1,
+        expansion: 0.02,
+        opacity: 0.8,
+        inverted: true,
+        keyframes: [
+          {
+            param: 'positionX',
+            points: [
+              { tUs: 0, value: 0.2, interp: 'linear' },
+              { tUs: 1_000_000, value: 0.8, interp: 'linear' },
+            ],
+          },
+        ],
+        aiMaskRef: null,
+      },
+      {
+        id: 'msk_2',
+        type: 'polygon',
+        points: [{ x: 0, y: 0 }],
+        position: { x: 0.5, y: 0.5 },
+        size: { width: 1, height: 1 },
+        rotationDeg: 0,
+        feather: 0,
+        expansion: 0,
+        opacity: 1,
+        inverted: false,
+        keyframes: [],
+        aiMaskRef: null,
+      },
+    ];
+    activeSequence(doc).tracks[0]!.clips.push(clip);
+
+    const { plan, warnings } = buildRenderPlan(doc, presetOf(doc), 'E:\\out\\mask.mp4');
+    expect(plan.layers[0]!.masks).toEqual([
+      {
+        type: 'rectangle',
+        points: [],
+        position: { x: 0.5, y: 0.5 },
+        size: { width: 0.5, height: 0.4 },
+        rotationDeg: 15,
+        feather: 0.1,
+        expansion: 0.02,
+        opacity: 0.8,
+        inverted: true,
+        keyframes: {
+          x: [
+            { tUs: 0, value: 0.2, interp: 'linear' },
+            { tUs: 1_000_000, value: 0.8, interp: 'linear' },
+          ],
+          y: [],
+          width: [],
+          height: [],
+          rotationDeg: [],
+          feather: [],
+          expansion: [],
+          opacity: [],
+        },
+      },
+    ]);
+    expect(warnings.some((item) => item.includes('蒙版类型 polygon'))).toBe(true);
+  });
+
+  it('画中画关键帧进入渲染计划，并按图层起点换算时间', () => {
+    const doc = createProject();
+    const asset = withVideoAsset(doc);
+    const first = createClip({
+      kind: 'media',
+      assetId: asset.id,
+      timelineStartUs: 0,
+      durationUs: 1_000_000,
+    });
+    const second = createClip({
+      kind: 'media',
+      assetId: asset.id,
+      timelineStartUs: 1_000_000,
+      durationUs: 2_000_000,
+    });
+    second.keyframes = [
+      {
+        param: 'positionX',
+        points: [
+          { tUs: 0, value: 0.2, interp: 'easeIn' },
+          { tUs: 1_000_000, value: 0.8, interp: 'linear' },
+        ],
+      },
+    ];
+    const sequence = activeSequence(doc);
+    sequence.tracks[0]!.clips.push(first, second);
+    sequence.transitions.push({
+      id: 'trs_kf',
+      type: 'dissolve',
+      durationUs: 200_000,
+      params: {},
+      fromClipId: first.id,
+      toClipId: second.id,
+      alignment: 'center',
+    });
+
+    const { plan } = buildRenderPlan(doc, presetOf(doc), 'E:\\out\\kf.mp4');
+    const layer = plan.layers.find((item) => item.startUs === 800_000)!;
+    expect(layer.transformKeyframes).toEqual({
+      x: [
+        { tUs: 200_000, value: 0.2, interp: 'easeIn' },
+        { tUs: 1_200_000, value: 0.8, interp: 'linear' },
+      ],
+      y: [],
+      scale: [],
+      rotationDeg: [],
+      opacity: [],
+    });
   });
 
   it('素材缺失或引用悬空时跳过并告警', () => {
