@@ -1,385 +1,244 @@
-﻿# VideoStudio 架构设计（阶段 0）
+# VideoStudio Local 技术架构（阶段 0 基线）
 
-- 文档版本：v1.1
-- 阶段：阶段 0（现状审查与正式架构设计）
-- 依据：`VideoStudio_正式开发任务书_TRAE执行版_V1.0.txt`（正式开发基线，VS-PROD-DEV-001）；`VideoStudio_TREA_项目设计任务书.txt` V1.0（早期版本，已被正式基线覆盖）
-- 适用对象：后续阶段 1~6 的开发、验收与代码评审
+- 文档版本：v1.0（阶段 0，2026-12-18）
+- 依据：`《VideoStudio Local 正式开发任务书 TRAE 执行版 V1.0.txt》`
+- 目标平台：Windows 10 / Windows 11 x64（正式验收平台）
+- 文档地位：本文件与 `PROJECT_MODEL.md`、`AI_MODEL_SELECTION.md`、`OFFLINE_AND_PRIVACY.md`、`WINDOWS_PACKAGING.md`、`ROADMAP.md`、`RISK_REGISTER.md` 构成阶段 0 的新基线。
+- 与旧文档关系：阶段 0/1 产出的 `docs/product-requirements.md`、`docs/architecture.md`、`docs/project-format.md`、`docs/feature-roadmap.md`、`docs/testing.md`、`docs/release-and-packaging.md` 保留不删除；与本任务书冲突之处，以本文件及同批 7 份文档为准。
 
 ---
 
-## 1. 文档定位
+## 1. 现有仓库审查
 
-本文档是 VideoStudio 的架构基线，回答四个问题：
+### 1.1 仓库事实
 
-1. 当前工作区与环境是什么状态，哪些部分可以复用，存在哪些技术债。
-2. 采用什么技术栈、目录结构、模块边界和依赖方向。
-3. Basic / Pro 双模式、统一工程模型、命令系统、渲染与导出如何共用一套核心。
-4. 各阶段的交付出口标准与待确认事项。
-
-文档分工：
-
-| 文档 | 内容 |
+| 项 | 现状 |
 | --- | --- |
-| `product-requirements.md` | 产品定位、V1 纳入/不纳入范围、验收口径、快捷键与非功能要求 |
-| `architecture.md`（本文） | 现状审查、技术决策与替代方案、目录与模块边界、双模式、状态与命令、阶段出口 |
-| `project-format.md` | 工程文件字段级规范、校验规则、迁移、自动保存与恢复 |
-| `rendering.md` | 求值契约、坐标与变换、预览管线、导出管线、一致性保障 |
-| `feature-roadmap.md` | V1~V4 功能拆解、模块归属、测试类型、状态勾选 |
-| `testing.md` | 测试分层、必测点、导出断言、手工冒烟、CI 命令 |
-| `release-and-packaging.md` | Windows 构建路径、FFmpeg 分发、签名、安装卸载、发布检查清单 |
-| `risks-and-licenses.md` | 风险登记册、许可证清单与检查项 |
+| 路径 | `E:\视频剪切工具` |
+| Git 历史 | 2 个提交：`9e87f54`（阶段 0 骨架）、`df00571`（阶段 1 双壳 UI） |
+| 工作区 | 存在**未提交**的阶段 2 第一步改动（媒体导入/时间轴/预览/WebM 导出/桌面文件对话框），未删除、未回滚 |
+| 包管理 | pnpm workspace（`apps/*`、`packages/*`） |
+| 前端 | React 19 + TypeScript 6.0.x + Vite；Zustand；无 Tailwind / shadcn/ui / dnd-kit |
+| 桌面 | Tauri 2.13 + Rust；已接入 `tauri-plugin-dialog`、`tauri-plugin-fs`；Debug 构建可产出 exe（GUI 冒烟未执行） |
+| 媒体 | **本机无 ffmpeg / ffprobe**；当前预览用 HTMLMediaElement + Canvas2D；导出为浏览器 MediaRecorder → WebM |
+| AI | 完全没有本地 AI 代码、模型、推理库与模型中心 |
+| 质量门禁 | `format` / `lint` / `typecheck`（12 个目标）/ `test`（11 文件 99 用例）/ `build` 通过；桌面 Debug 构建通过 |
+
+### 1.2 现有包与可复用度
+
+| 包 | 内容 | 复用结论 |
+| --- | --- | --- |
+| `packages/core` | 工程模型 v1、整数微秒、Rational 帧率、校验、迁移骨架、命令 | **高**，作为新 `PROJECT_MODEL.md` 的迁移起点 |
+| `packages/state` | Zustand store、历史事务合并、撤销/重做 | **高**，保留 Command 语义并扩展 |
+| `packages/timeline` | 片段布局、裁剪/分割/吸附、片段命令 | **高**，扩展多轨、转场与关键帧 |
+| `packages/renderer` | `CompositionFrame` 求值 + Canvas2D 绘制 | **中高**，扩展为统一 Timeline Evaluator / Compositor |
+| `packages/runtime` | RuntimeAdapter 契约、Web 实现、媒体探测 | **中**，桌面实现需改为 Rust 后端 + ffprobe |
+| `packages/export` | 导出状态机 + WebM 录制 | **中**，状态机保留；编码改为 FFmpeg 后端 |
+| `packages/editor-panels` | 媒体库、预览、时间轴、检查器、导出、会话 | **高**，UI 迁移到 shadcn/Tailwind 时复用交互逻辑 |
+| `packages/editor-basic` / `editor-pro` | 双模式布局 | **高**，保持"同会话、同文档、同命令" |
+| `packages/editor-shell` | 外壳编排、快捷键、会话创建 | **高** |
+| `packages/ui` | 通用组件 + 全局 CSS | **中**，按 ADR-02 渐进迁移 |
+
+### 1.3 现有功能与目标差距（摘要）
+
+已真实可用：双模式切换无损、统一文档 + 命令式撤销、媒体导入与真实元数据探测（HTMLMediaElement）、单视频轨/音频轨编辑、预览播放、工程保存/打开、草稿恢复、WebM 实时导出、桌面原生文件对话框。
+
+与新技术书的主要差距：ffprobe 探测、缩略图/波形/代理、多轨与 PIP/文字/字幕、效果/转场/关键帧/蒙版/速度曲线、**FFmpeg MP4 导出**、**本地 AI 模型中心 + 人像分割 + 语音识别字幕**、模型下载校验、设置/缓存/模型目录、最近项目/备份/素材重定位、安装器与 Windows 实测、Tailwind/shadcn/dnd-kit。
 
 ---
 
-## 2. 阶段 0 现状审查
+## 2. 开发环境审查（实测）
 
-### 2.1 工作区盘点
-
-| 项目 | 现状 | 结论 |
+| 项 | 实测值 | 对方案的影响 |
 | --- | --- | --- |
-| 工作目录 | `e:\视频剪切工具` | 非 ASCII（中文）路径，工程需保证全链路 UTF-8 路径兼容 |
-| 已有代码 | 无。目录内仅 `VideoStudio_TREA_项目设计任务书.txt` | 属全新项目，无历史代码可复用，也无历史技术债 |
-| 已有版本库 | 未初始化 Git | 需要在阶段 1 前建立版本控制（见待确认事项） |
-| 既有依赖 | 无 `package.json` / 无锁文件 | 依赖可自由选型，但必须在阶段 1 锁定版本并记录许可证 |
-| 既有文档 | 仅任务书 | 本阶段补齐 6 份设计文档 |
+| 操作系统 | Windows 10 专业教育版 10.0.19045 x64 | 满足最低目标；**无 Windows 11 实机**，Win11 验收需另测 |
+| CPU | Intel Core i7-10750H，6 核 12 线程 | 本地 AI 以 CPU 为基线；Whisper small / MODNet 可评估 |
+| 内存 | 31.8 GB | 可承载中等规模模型与 4K 代理流程 |
+| GPU | Intel UHD Graphics（1 GB）+ NVIDIA Quadro P620（4 GB，驱动 32.0.15.7391） | DirectML **理论可用但未实测**；P620 为 Pascal，算力有限 |
+| 磁盘 | E: 剩余 69.4 GB | 模型、缓存、代理文件需可配置目录与空间检查 |
+| WebView2 | 已安装 126 / 137 两个版本 | 运行时可满足；**干净机器**策略见打包文档 |
+| Node / pnpm | Node v24.17.0 / pnpm 12.29.0 | 与现有工程一致 |
+| Rust | 默认 1.88.0；已装 1.92.0、1.94.0 | Tauri 2.13 需 ≥1.92；dialog/fs 插件需 ≥1.94；构建固定 1.94.0 |
+| MSVC | Visual Studio 2022 生成工具（前序桌面构建成功） | 满足 Tauri 构建 |
+| FFmpeg | **未安装** | 阶段 2 必须先落地固定版本 FFmpeg 与 ffprobe |
+| 网络 | 可用（模型/依赖下载需用户主动触发） | 模型不随安装包全量分发 |
 
-**可复用部分**：无既有实现，因此不存在“保留现有实现”的约束冲突；任务是“从零建立正确架构”。
-**技术债**：无历史技术债，但存在两类“先天约束”需要在架构层规避：
-
-1. 空仓库容易演化成“所有逻辑堆在一个 React 组件里”的原型，必须在阶段 1 就用包边界与命令系统约束住。
-2. Web 与 Desktop 的媒体能力差异大（编码器、文件系统、进程），必须在第一行代码就引入运行时适配器，否则后期拆分成本极高。
-
-### 2.2 环境与工具链实测
-
-| 工具 | 实测结果 | 影响与处置 |
-| --- | --- | --- |
-| Node.js | v24.17.0 | 满足 Vite 7 / React 19 要求 |
-| npm | 11.13.0 | 仅用于兜底，不作为包管理器 |
-| pnpm | 未安装本体；`corepack pnpm --version` 可用（corepack 下载 pnpm 12.29.0）；`corepack enable` 因无管理员权限失败（EPERM） | `packageManager` 固定版本；根脚本统一写成 `corepack pnpm …`，Node ≥ 16.13 即可复现，无需全局安装 |
-| Rust | rustc 1.88.0 / cargo 1.88.0（`x86_64-pc-windows-msvc`） | 可本地构建 Tauri 2 Windows 产物 |
-| MSVC | Visual Studio 生成工具 2022 17.14.7（含 VC Tools x86/x64） | Tauri 的 MSVC 链接需求已满足 |
-| Windows SDK | 10.0.26100.0 | 满足 Tauri / WiX / NSIS 构建 |
-| WebView2 Runtime | 已安装（126.x / 137.x） | 桌面端可运行；打包时仍需声明 WebView2 安装前提 |
-| FFmpeg | **未安装**（PATH 中无 ffmpeg/ffprobe） | 阶段 2 需引入 FFmpeg；方案：随应用分发固定版本二进制并在仓库外登记校验和（见 `risks-and-licenses.md` R-02） |
-| Git | 2.55.0 | 可用于版本管理 |
-| 系统 | Windows / Asia/Shanghai | Windows 为本阶段主验收平台 |
-
-**结论**：本地具备构建 Windows 桌面产物的完整链路（Rust MSVC + Windows SDK + WebView2），不依赖“只能靠 CI 出 EXE”的退路；唯一缺口是 FFmpeg 二进制与包管理器安装。
+> 本阶段**没有**执行 AI 推理、DirectML、MP4 导出、安装器制作的实测；任何"支持/性能"结论均标注为"待测"。
 
 ---
 
 ## 3. 架构决策记录（ADR）
 
-### ADR-001 包管理：pnpm workspace，暂不引入 Turborepo
-
-- 决策：使用 pnpm workspace 管理 monorepo，`packageManager` 固定 pnpm 版本；阶段 1~2 不引入 Turborepo。
-- 理由：当前包数量 < 10，构建总时长可控；Turborepo 的远程缓存与任务编排收益在包数量与流水线复杂化之后才明显，提前引入只会增加配置面。
-- 影响：根目录提供 `build / test / typecheck / lint` 聚合脚本；当 CI 构建时间成为瓶颈时再引入 `turbo.json`，届时包结构无需改动。
-
-### ADR-002 分层：核心模型与 UI 严格分离，依赖单向
-
-- 决策：`core → timeline → media/renderer/export → state → ui → apps`，箭头方向只允许“上层依赖下层”，下层不得 import React 或任何 DOM API。
-- 理由：任务书要求“核心逻辑与 UI 分离”“不允许业务逻辑堆在 React 组件中”，且导出需要与 UI 完全解耦才能在 Node/测试/桌面进程复用。
-- 影响：`packages/core`、`packages/timeline`、`packages/renderer` 的源码必须可在无 DOM 的测试环境（node）中运行。
-
-### ADR-003 时间体系：整数微秒 + 有理数帧率
-
-- 决策：时间线时间、素材时间、导出时间全部用整数微秒（`number`，安全整数范围内）表达；帧率用 `{ num, den }` 有理数表达。
-- 理由：浮点秒在 29.97/23.976 帧率下累积误差会导致音画不同步、导出帧数偏差；微秒精度足以覆盖 23.976/29.97/59.94 等非整数帧率，且转换规则可写死并单测。
-- 影响：所有对外 API 使用 `Us`（微秒整型）与 `Rational`；UI 层允许显示为秒/时间码，但不参与计算。
-
-### ADR-004 工程真值：`.vsproj` JSON 文件为主，数据库只做索引与缓存
-
-- 决策：工程内容的唯一真值是版本化的 JSON 工程文件；桌面端 SQLite 仅存“最近项目索引、素材探测缓存、自动保存草稿元信息”，Web 端 IndexedDB 存同样的索引与草稿。
-- 理由：任务书要求工程文件可迁移、不得内嵌大视频；若把真值放进 SQLite，会造成“换机器/换端丢失工程”和迁移困难。
-- 影响：所有持久化通道都必须能重建索引；删除索引库不影响工程打开。
-
-### ADR-005 编辑操作：纯函数命令 + 事务组
-
-- 决策：每个编辑动作表达为 `Command`（`apply` / `revert` 对不可变文档执行），由命令栈负责撤销重做；连续拖拽按 `groupId` 合并为一次撤销。
-- 理由：Basic/Pro 必须写入同一模型（任务书三-C），命令系统是最小公共面；不可变文档 + 纯函数便于单测与“预览/导出一致性”验证。
-- 影响：UI 不允许直接修改 `ProjectDoc`；React 组件只 dispatch。
-
-### ADR-006 双模式：同一 store，两套外壳，UI 状态与文档状态分离
-
-- 决策：`EditorState = { doc, ui }`；`ui.mode` 只影响渲染哪套外壳（Basic/Pro），模式切换不产生文档变更，也不重置选中片段/播放位置/缩放。
-- 理由：任务书明确“模式切换只改变界面与交互，不得丢失状态”。
-- 影响：所有面板组件接受 props/回调而非直接读 store，保证两套外壳可复用同一面板实现。
-
-### ADR-007 预览渲染：Canvas 2D 优先，RendererAdapter 可替换；导出不复用预览渲染器
-
-- 决策：V1 预览使用 Canvas 2D 合成器（覆盖 PIP、变换、透明度、文字）；预留 WebGL/WebGPU 适配器；导出走 FFmpeg 滤镜图（桌面）或 WebCodecs（Web），与预览共享“评估结果”而非共享绘制代码。
-- 理由：Canvas 2D 在 WebView2 与浏览器中行为一致、可测试；把预览绘制当作导出实现会在分辨率/色彩/滤镜上产生不可控偏差。
-- 影响：必须引入 `CompositionFrame` 这一中间表示，作为“评估 → 消费”的唯一契约，并配套一致性测试。
-
-### ADR-008 导出：桌面 FFmpeg 子进程（LGPL 构建），Web 端明确能力边界
-
-- 决策：桌面端导出由 Rust 启动 FFmpeg 子进程，进度通过 `-progress pipe:1` 解析后以事件推送；Web 端优先 WebCodecs + MP4 封装，缺失时降级 MediaRecorder（WebM）并在 UI 明示能力边界。
-- 理由：浏览器无法保证 H.264 编码可用；FFmpeg.wasm 受内存与性能限制，不作为统一方案（任务书明确要求）。
-- 影响：FFmpeg 构建变体（LGPL/GPL）必须在阶段 3 前定案，关系到编码器选择与分发义务（见 `risks-and-licenses.md` R-01）。
-
-### ADR-009 运行时：RuntimeAdapter 隔离 Web / Desktop 能力
-
-- 决策：文件对话框、文件读写、媒体探测、缩略图/波形生成、导出、日志落盘全部经 `RuntimeAdapter` 接口；`apps/web` 注入 Web 实现，`apps/desktop` 注入 Tauri 实现。
-- 理由：同一套编辑核心要跑两端，若在核心层直接调用 `window.__TAURI__` 或 `fetch`，会导致核心不可测、双端行为分叉。
-- 影响：核心包禁止出现 `window`/`document` 之外的平台特判；桌面能力缺失时必须返回可解释错误，不得静默降级。
-
-### ADR-010 依赖与许可证治理
-
-- 决策：锁定依赖版本（lockfile 入库）；新增依赖需登记 `docs` 内许可证清单；禁止 GPL 类前端依赖；FFmpeg 与编解码器单独记录分发条件。
-- 理由：任务书要求“锁定依赖版本并记录许可证”，且视频编解码是许可证高风险区。
-- 影响：阶段 3 打包时须输出依赖与许可证清单作为交付物。
-
-### 3.1 关键决策的替代方案与不采用原因
-
-| 决策 | 主要替代方案 | 不采用原因 |
+| ID | 决策 | 理由与约束 |
 | --- | --- | --- |
-| ADR-001 pnpm workspace，不引入 Turborepo | npm/yarn workspaces；Turborepo；Nx | npm 对 workspace 依赖提升与磁盘占用控制较弱；Turborepo/Nx 在 <10 包时收益低于配置成本，后续可按需引入 |
-| ADR-002 分层依赖单向 | 单体 `src/` 目录 + 目录约定 | 约定无法阻止循环依赖，核心会被 UI 依赖污染，导出与测试无法脱离 React |
-| ADR-003 整数微秒 + 有理数帧率 | 浮点秒；帧号为主键；有理数秒（BigInt 分数） | 浮点秒累积误差；纯帧号难以表达音频采样与变速；BigInt 分数实现复杂且性能不利 |
-| ADR-004 工程文件为真值 | 全部存 SQLite；内嵌媒体到工程包 | SQLite 不便迁移与协作；内嵌媒体导致工程体积巨大，违背任务书要求 |
-| ADR-005 纯函数命令 + 事务组 | 快照式全量撤销（存整份 doc）；mutation + 中间件拦截 | 全量快照内存代价高；mutation 难以保证可逆与可测 |
-| ADR-006 同一 store + 两套外壳 | 两套独立应用/路由；条件渲染混杂 | 独立应用会导致数据模型分叉，违背“切换不丢状态” |
-| ADR-007 Canvas2D 预览 + 独立导出链 | 预览即导出（把预览绘制录屏）；直接上 WebGL | 预览录屏会丢质量与音轨；WebGL 首版复杂度高且不影响正确性 |
-| ADR-008 桌面 FFmpeg 子进程 + Web 能力检测降级 | 全平台 FFmpeg.wasm；服务端渲染 | wasm 受内存/性能限制；服务端引入成本、隐私与部署负担 |
-| ADR-009 RuntimeAdapter | 核心层直接判断平台 | 平台判断散落各处，核心不可测，双端行为易分叉 |
-| ADR-010 依赖与许可证治理 | 不锁定版本、不登记许可 | 版本漂移与许可风险在交付阶段不可控 |
+| ADR-01 | 桌面端固定 Tauri 2 + Rust，不使用 Electron | 任务书要求；安装体积、内存、系统集成更优 |
+| ADR-02 | 采用 Tailwind CSS + shadcn/ui + dnd-kit；**分阶段迁移**，不一次性重写现有面板 | 任务书技术栈优先项；现有 CSS 与交互已验证，渐进迁移降低回归风险 |
+| ADR-03 | FFmpeg/ffprobe 作为桌面媒体核心，由 Rust 后端以参数数组调用，禁止 shell 拼接 | 防命令注入；可控编码器白名单；前后端只传受控任务描述 |
+| ADR-04 | 预览与导出共享同一 Timeline Evaluator / Compositor 语义，导出用 FFmpeg 渲染图执行 | 避免"预览有效、导出失效"；预览可降质，导出不降质 |
+| ADR-05 | 时间统一整数微秒（`Us`），帧率为 `Rational`（分子/分母） | 逐帧、剪辑点、关键帧、导出时间基一致 |
+| ADR-06 | 所有文档修改走 Command，非破坏性编辑，不覆盖原始素材 | 撤销/重做、崩溃恢复、工程可迁移 |
+| ADR-07 | 本地 AI 用 ONNX Runtime（Rust `ort`），CPU 默认、DirectML 作为实验性可选 EP | 任务书要求优先评估 ONNX Runtime；CPU 必须可用 |
+| ADR-08 | 模型不默认进安装包；模型中心按需下载，SHA-256 校验，许可证先展示后安装 | 体积、许可证合规、离线可用 |
+| ADR-09 | 工程格式显式版本号 + 迁移链；未知字段保留 | 升级不得导致旧工程无法打开 |
+| ADR-10 | Tauri 采用最小权限：仅在用户选择的路径读写；AI/媒体后端不暴露任意命令执行 | 安全要求与用户数据保护 |
+| ADR-11 | 暂不引入 Turborepo | 当前 11 个包、单应用，pnpm 递归脚本足够；出现多应用/构建瓶颈再评估 |
+| ADR-12 | 代码签名暂不做（未签名交付），安装说明中明确 SmartScreen 提示 | 与既有决策一致；签名证书属后续事项 |
+| ADR-13 | 未签名/未在 Windows 11 实测前，不得宣称"Windows 验收通过" | 任务书原则 9/10 |
 
 ---
 
-## 4. 目录结构与依赖关系
+## 4. 进程与模块架构
+
+### 4.1 进程模型
 
 ```text
-videostudio/
-  apps/
-    web/                 # Vite + React，浏览器运行
-    desktop/             # Tauri 2 外壳（src-tauri: Rust）
-  packages/
-    core/                # 工程模型、时间/帧率、ID、校验、迁移
-    timeline/            # 时间轴引擎：片段布局、分割/裁剪/移动、吸附
-    state/               # Zustand store、命令栈、选择态、播放态
-    media/              # 素材导入、探测结果模型、缩略图/波形调度
-    renderer/            # CompositionFrame 评估 + Canvas2D 预览适配器
-    export/              # 导出任务模型、滤镜图构建、进度/取消协议
-    ui/                  # 无业务状态的通用组件（面板、按钮、数值输入）
-    editor-basic/        # Basic 外壳
-    editor-pro/          # Pro 外壳
-  services/
-    api/                 # 预留：Web 端受控服务端导出（V1 不实现）
-  docs/
-  package.json
-  pnpm-workspace.yaml
-  tsconfig.base.json
-```
-
-阶段 0 已落地的包：`core`、`state`、`apps/web`。其余包在阶段 1/2 按上文边界创建，避免“先建空目录再填空”的伪结构。
-
-依赖方向（禁止反向依赖）：
-
-```text
-apps/web ─┬─> editor-basic ─┐
-apps/desktop ┘  editor-pro  ─┴─> ui ─> state ─> timeline ─> core
-                                    state ─> renderer ─> core
-                                    state ─> media ─> core
-                                    state ─> export ─> core/timeline
+┌──────────────────────────── WebView2（React UI） ────────────────────────────┐
+│ editor-basic / editor-pro（布局）  editor-panels（面板与会话）                 │
+│ state（Zustand + 历史）  timeline / renderer（纯逻辑）  ui（组件）              │
+│            │ Tauri IPC（命令 + 事件/Channel 进度）                            │
+│            ▼                                                                  │
+│ Rust 后端（src-tauri）                                                        │
+│  ├─ project-service：工程读写、备份、最近项目、迁移                           │
+│  ├─ media-service：ffprobe 探测、缩略图、波形、代理、转码                     │
+│  ├─ export-service：FFmpeg 渲染图构建、进度、取消、错误映射                   │
+│  ├─ ai-service：模型中心、下载/校验/安装、分割、ASR、任务取消                 │
+│  └─ settings/log-service：目录、设置、脱敏日志                                │
+│            │ 子进程（受控参数数组）                                           │
+│            ▼                                                                  │
+│  resources/bin/ffmpeg.exe、ffprobe.exe（LGPL 固定版本）                       │
+└───────────────────────────────────────────────────────────────────────────────┘
 ```
 
 规则：
 
-- `core` 零依赖（仅标准库），可被任意环境引用。
-- `timeline`、`renderer`、`export` 不得依赖 `state`、`ui`、React。
-- `state` 可依赖 `core/timeline/media/renderer/export` 的类型与纯函数，不得依赖 UI 组件。
-- `editor-basic` / `editor-pro` 只负责布局与交互编排，不持有工程数据副本。
+1. 前端**不得**直接拼 shell、不得直接调用 ffmpeg；只调用后端命令。
+2. 后端**不得**理解 UI 状态（选中、缩放），只接受完整任务描述与文档快照。
+3. 进度/取消通过 Tauri Channel/事件回传，状态机在前端展示；后端异常必须映射为可读错误码。
+4. 所有大文件路径由用户选择；后端校验路径存在性与可写性，不使用开发机绝对路径。
 
-### 4.1 与任务书建议目录的差异说明
+### 4.2 前端包边界（目标态）
 
-任务书（VS-PROD-DEV-001 2.4）给出了更细的包列表。本架构做了合并，理由如下：
-
-| 任务书建议 | 本项目结构 | 调整理由 |
+| 层 | 包 | 职责 |
 | --- | --- | --- |
-| `editor-core` + `project` + `commands` | `packages/core` | 三者共享同一套模型类型与纯函数，拆开会产生大量跨包类型搬运；命令与模型同源才能保证 `apply/revert` 类型安全 |
-| `keyframes` / `animation` | 先并入 `core`（数据结构）与 `renderer`（求值），V2 拆出 `packages/keyframes` | V1 无关键帧功能，提前建空包属于伪结构 |
-| `masks` / `segmentation` / `transitions` / `speed-ramp` / `effects` | V2/V3 时新建对应包 | 同上，按功能落地节奏建包 |
-| `audio` / `text-engine` | 先并入 `renderer` 与 `media`，V2 视复杂度拆分 | V1 音频仅音量与淡入淡出、文字仅基础标题，独立包带来的边界收益不足以抵消开销 |
-| `compositor` | `renderer` 内的求值层 + 渲染适配器 | 合成语义（求值）与绘制实现必须成对演进，拆两个包会诱发语义漂移 |
-| `editor-shell` | `apps/web` 与 `apps/desktop/src` 承载外壳，`editor-basic`/`editor-pro` 承载两套布局 | 外壳与运行时强相关，放在应用层更直接 |
-| `utils` | 暂不建，工具函数就近放置 | 通用 `utils` 包容易变成垃圾抽屉 |
-| `docs/risks-and-licenses.md`、`docs/release-and-packaging.md` | 已按正式基线创建 | 与任务书一致 |
+| 模型 | `packages/core`（逐步演进为 `project`） | 文档类型、时间、校验、迁移、纯命令 |
+| 领域 | `timeline`、`keyframes`、`masks`、`text-engine`、`effects`、`transitions`、`speed-ramp`、`audio` | 纯计算与命令，不依赖 DOM |
+| 渲染 | `renderer`、`compositor` | Timeline Evaluator、合成描述、Canvas 预览 |
+| 导出 | `export` | 导出任务、渲染图请求、进度状态机（编码在 Rust） |
+| AI | `ai-core`、`ai-model-manager`、`ai-segmentation`、`ai-subtitles` | 任务编排、模型状态、结果导入；推理在 Rust |
+| 状态 | `state` | store、历史、选择、播放头 |
+| 运行时 | `runtime` | Web/Desktop 能力适配契约 |
+| UI | `ui`、`editor-panels`、`editor-basic`、`editor-pro`、`editor-shell` | 组件、面板、布局、编排 |
 
-原则：**包按“有真实代码且边界稳定”建立**，不为对齐目录图而创建空包；每次拆分在阶段报告中记录理由。
+> 新包按"出现真实代码且边界稳定"再创建；不为目录示例空建包。现有 `core` 不强行改名，避免破坏已提交代码与测试。
 
----
-
-## 5. 核心模块职责与接口
-
-| 模块 | 职责 | 不允许做的事 |
-| --- | --- | --- |
-| `core` | 模型定义、时间/帧率换算、ID、schema 校验、迁移 | 读写文件、访问 DOM、发请求 |
-| `timeline` | 轨道内片段布局校验、重叠处理、分割/裁剪/移动计算、吸附候选 | 修改 store、渲染 |
-| `media` | 导入流程、探测结果归一化、缺失素材判定、代理/缩略图任务编排 | 直接调用 FFmpeg 二进制（经 RuntimeAdapter） |
-| `renderer` | 在指定时间评估 `CompositionFrame`、Canvas2D 绘制、缓存 | 编码、写文件 |
-| `export` | 导出参数校验、滤镜图构建、任务状态机 | 弹 UI、写全局状态 |
-| `state` | 文档 + UI 状态、命令栈、选择/播放/缩放、自动保存调度 | 直接操作 DOM、含视觉样式 |
-| `ui` | 纯展示组件与基础控件 | 业务计算、调用 RuntimeAdapter |
-| `editor-*` | 布局、快捷键绑定、面板编排 | 持有工程数据副本、绕开命令系统改文档 |
-
-### 5.1 关键接口（契约，阶段 1 落地）
-
-```ts
-// 运行时能力适配：Web 与 Desktop 的唯一差异入口
-export interface RuntimeAdapter {
-  readonly kind: 'web' | 'desktop';
-  openProjectFile(): Promise<{ path: string; content: string } | null>;
-  saveProjectFile(path: string | null, content: string, suggestedName: string): Promise<string>;
-  pickMediaFiles(): Promise<PickedMedia[]>;
-  probeMedia(asset: MediaAsset): Promise<MediaProbeResult>;
-  resolveMediaUrl(asset: MediaAsset): Promise<string>;   // blob: / asset: / file://
-  exportProject(request: ExportRequest): Promise<ExportHandle>;
-  log(entry: LogEntry): void;
-}
-
-// 预览渲染适配器：Canvas2D 为首个实现，可替换为 WebGL/WebGPU
-export interface RendererAdapter {
-  readonly id: 'canvas2d' | 'webgl' | 'webgpu';
-  init(canvas: HTMLCanvasElement): Promise<void>;
-  renderFrame(frame: CompositionFrame): void;
-  resize(width: number, height: number, dpr: number): void;
-  dispose(): void;
-}
-
-// 导出句柄：进度、取消、错误必须真实
-export interface ExportHandle {
-  readonly jobId: string;
-  onProgress(cb: (p: ExportProgress) => void): () => void;
-  cancel(): Promise<void>;
-  readonly done: Promise<ExportResult>;
-}
-```
-
-`CompositionFrame`（评估输出，预览与导出共同消费）定义见 `rendering.md` 第 4 节。
-
----
-
-## 6. 统一工程模型（概要）
-
-字段级定义见 `project-format.md`，此处仅固定四条不可动原则：
-
-1. **时间**：所有时间字段为整数微秒 `Us`；帧率为 `Rational`；不出现浮点秒字段。
-2. **引用**：片段只引用 `assetId`，不内嵌素材内容；素材以“路径或 URI + 探测元数据”表达。
-3. **版本**：工程文件含 `schemaVersion`，迁移函数注册表在 `core` 内，迁移必须可单测。
-4. **规范化坐标**：变换参数以画布归一化坐标（0~1）表达，与分辨率解耦，保证换导出分辨率不变形。
-
-工程模型包含：`Project`、`MediaAsset`、`Track`、`Clip`、`Layer`（V2 起）、`Effect/Transition/Mask/Keyframe`（V2 起）、`ExportPreset`。
-
----
-
-## 7. Basic / Pro 双模式方案
-
-| 维度 | Basic Mode | Pro Mode | 共用部分 |
-| --- | --- | --- | --- |
-| 布局 | 左媒体 / 中预览 / 右简化属性 / 底简化时间轴 | 顶部工具栏 / 左资源面板 / 中预览 / 右检查器 / 底多轨时间轴 | 预览组件、时间轴内核、面板数据源、命令 |
-| 参数暴露 | 只展示高频参数，其余收起 | 全量参数 + 关键帧 | 同一 `ui` 状态（展开态单独记忆） |
-| 交互 | 大按钮、一步操作、吸附默认开启 | 细粒度拖拽、快捷键、多选 | 同一命令实现、同一快捷键表 |
-| 状态 | `ui.mode = 'basic'` | `ui.mode = 'pro'` | `doc` 完全相同 |
-
-切换规则（阶段 1 必须用测试守住）：
-
-- 切换只写入 `ui.mode`，`doc`、`ui.selection`、`ui.playheadUs`、`ui.zoom`、`ui.scrollUs` 全部保留。
-- 两条模式路径对同一操作必须产生**逐字节相同**的文档结果（测试用同一 fixture 比对序列化结果）。
-- 未在另一模式实现的操作不得隐藏数据：Basic 不提供关键帧编辑入口，但已存在关键帧的片段在 Basic 下仍按该参数播放。
-
----
-
-## 8. 状态管理与命令系统
-
-```ts
-interface EditorState {
-  doc: ProjectDoc;
-  ui: { mode: 'basic' | 'pro'; selection: Selection; playheadUs: Us; zoom: number; scrollUs: Us; panels: ... };
-  history: { undo: CommandRecord[]; redo: CommandRecord[] };
-  dispatch(cmd: Command, opts?: { groupId?: string; coalesce?: boolean }): void;
-  undo(): void;
-  redo(): void;
-}
-```
-
-- 命令必须提供 `apply(doc)` 与 `revert(doc)`，禁止在命令内部读 store。
-- 拖拽类命令带 `groupId`：同一组在 600ms 窗口内合并为**一条**历史记录，撤销时按逆序逐条回滚（不是只回滚首条）。
-- 撤销栈上限按条目数 + 估算字节数双重限制（默认 200 条 / 64MB），超出丢弃最旧记录。
-- 所有自动保存、导出前置校验读取的是同一份 `doc`，不允许 UI 侧拼接“即将保存的数据”。
-
----
-
-## 9. 存储、自动保存与恢复
-
-| 通道 | 内容 | 位置 |
-| --- | --- | --- |
-| 工程文件 | 完整 `ProjectDoc` JSON（`.vsproj`） | 用户选择位置；素材路径优先相对化 |
-| 自动保存草稿 | 同一份 JSON 快照 + 时间戳 | Desktop：应用数据目录；Web：IndexedDB |
-| 索引库 | 最近项目、素材探测缓存、草稿元信息 | Desktop：SQLite；Web：IndexedDB |
-| 日志 | 结构化 JSONL，按天切分，含轮转上限 | Desktop：应用数据目录；Web：内存环形缓冲 |
-
-崩溃恢复：启动时若发现“草稿新于工程文件修改时间”且存在未正常关闭标记，则提示恢复，恢复动作创建副本而不是直接覆盖工程文件。
-
----
-
-## 10. 预览与导出流水线
+### 4.3 Rust 模块（目标态）
 
 ```text
-命令系统 → ProjectDoc → TimelineEvaluator(时间 t) → CompositionFrame
-                                        ├─> CanvasRenderer（预览）
-                                        └─> FilterGraphBuilder → FFmpeg（导出）
-                                                              └─> WebCodecs（Web 导出）
+apps/desktop/src-tauri/src/
+  lib.rs                 # Builder、插件、命令注册
+  error.rs               # 统一错误码 → 前端可读消息
+  project/               # 工程 IO、备份、最近项目、迁移
+  media/                 # ffprobe、缩略图、波形、代理
+  export/                # 渲染图 → ffmpeg 参数、进度解析、取消
+  ai/                    # 模型中心、下载、哈希、会话、分割、ASR
+  settings/              # 设置、目录、日志
 ```
 
-- `TimelineEvaluator` 是纯函数：`evaluate(doc, timeUs) → CompositionFrame`，可单测、可回放。
-- 预览与导出消费同一 `CompositionFrame`，一致性通过“同帧导出截图与预览像素抽样比对”守门（见 `testing.md` 第 4 节）。
+---
+
+## 5. 预览与导出管线
+
+### 5.1 统一语义
+
+```text
+ProjectDoc
+  → Timeline Evaluator（时间线求值，Us → 帧/采样）
+  → Keyframe Engine（属性插值）
+  → Mask Engine（几何/渐变/AI 蒙版）
+  → Compositor（图层顺序、变换、透明度、混合）
+  → Renderer（Canvas2D 预览 / FFmpeg 渲染图导出）
+  → Audio Engine（混音、增益、淡入淡出、变速策略）
+```
+
+- 求值输入：`doc + timeUs`；输出：`CompositionFrame`（图层、音频、蒙版、文字）。
+- 预览：Canvas2D（首版）→ WebGL/WebGPU（性能不足时按阶段引入）；允许降分辨率/降帧率。
+- 导出：把同一 `CompositionFrame` 语义编译为 FFmpeg 渲染图（`filter_complex` / 预渲染 alpha 素材），帧率与时间基由工程设置决定；**导出不允许降质**。
+
+### 5.2 导出管线（阶段 2/3）
+
+1. 前端校验时间线并生成 `ExportJob`（预设、时间范围、输出路径）。
+2. Rust 构建 ffmpeg 参数：输入（视频/音频/图片）、trim/atrim、setpts/asetpts、scale/pad、overlay、drawtext、eq/gblur、fade、amix、volume、afade、字幕烧录等。
+3. 编码器选择：`h264_mf` / `nvenc` / `amf` / `qsv` / `libopenh264`（按实际支持与许可证），不可用自动回退；不使用 libx264（GPL）。
+4. 进度：`-progress pipe:1` 解析 `out_time_us`；总时长来自求值结果；取消时终止进程并清理半成品。
+5. 完成后：ffprobe 校验分辨率/帧率/时长/音轨，写入任务结果与日志（不含素材内容）。
+6. 失败：返回错误码（编码器不可用、磁盘不足、路径不可写、素材缺失、参数不支持），UI 展示可读原因。
+
+### 5.3 AI 结果进入管线
+
+- 分割：逐帧/抽帧推理 → 蒙版位图序列或 alpha 视频（缓存）→ 作为 Mask/Clip 输入参与合成；必须做时间域平滑（前后帧融合、阈值/边缘羽化）以降低闪烁。
+- 字幕：FFmpeg 抽取 16 kHz 单声道 WAV → 本地 ASR → 带起止时间的分段 → 生成 Subtitle 实体与字幕片段 → 可人工校对 → SRT 导出。
+- 所有 AI 产物写入工程引用或缓存目录，不修改原始素材；任务失败不得破坏工程。
+
+### 5.4 一致性保障
+
+- 求值与渲染分层，预览/导出共用一个 `CompositionFrame` 测试夹具。
+- 建立"同一时刻预览帧 vs 导出帧"的抽样对比（像素/结构相似度阈值），阶段 2 起纳入测试计划。
+- 关键帧、速度、蒙版、转场、文字必须在导出测试中用真实 MP4 断言（ffprobe + 抽帧）。
 
 ---
 
-## 11. 错误处理、日志与可观测性
+## 6. 工程数据、目录与恢复
 
-- 分层错误类型：`ValidationError`（用户可修正）、`CapabilityError`（当前运行时不支持，需明示边界）、`RuntimeError`（I/O、进程、解码失败）。
-- UI 必须区分“可重试”“需用户操作”“不支持”，禁止把三类错误都显示为“导出失败”。
-- 日志字段：`ts, level, scope, action, projectId, durationMs, errorCode, message`；日志不得写入用户素材绝对路径以外的隐私内容，导出日志需支持用户清理。
-- 异步任务统一具备：进度、取消、清理钩子；导出与探测任务在取消后必须释放子进程与文件句柄。
+| 数据 | 位置 | 规则 |
+| --- | --- | --- |
+| 工程文件 | 用户选择，`.vsproj`（JSON，UTF-8，带 `schemaVersion`） | 不覆盖原始素材；保存前写临时文件再原子替换 |
+| 自动保存/崩溃恢复 | `%LocalAppData%\VideoStudio\recovery` | 去抖写入；启动提示恢复，不静默覆盖 |
+| 备份 | 同工程目录或 `%LocalAppData%\VideoStudio\backup` | 保留最近 N 份，可配置 |
+| 缓存/代理/缩略图/波形 | `%LocalAppData%\VideoStudio\cache`（可配置） | 可清理，不删除工程与模型 |
+| AI 模型 | 用户可配置的模型目录（默认 `%LocalAppData%\VideoStudio\models`） | 下载→校验→安装→登记元数据 |
+| 设置/日志 | `%AppData%\VideoStudio` / `%LocalAppData%\VideoStudio\logs` | 日志脱敏，不含素材内容 |
+| 最近项目 | 设置文件中的路径列表 | 路径失效时提示重新定位 |
 
----
-
-## 12. 阶段出口标准（架构约束的落地检查点）
-
-| 阶段 | 出口标准（除任务书要求外） |
-| --- | --- |
-| 1 | `core/timeline/state` 有单测；Basic/Pro 切换无损的自动化测试通过；`typecheck + lint + test + build` 全绿；Web 与桌面均可启动 |
-| 2 | V1 每条功能有真实逻辑与测试；导出产物经 ffprobe 断言校验；“预览/导出”一致性抽样通过 |
-| 3 | Windows 产物实际启动并完成导入-编辑-保存-导出冒烟；构建日志、文件清单、哈希、安装说明齐备 |
-| 4 | 关键帧/蒙版/变速在预览与导出中参数一致，各有独立测试 |
-| 5 | 模型来源、许可、体积、下载方式、设备要求、降级策略全部文档化 |
-| 6 | 仅在设计批准后立项，不得反向影响 V1 架构 |
+路径兼容：中文、空格、括号、长路径、外接盘；所有路径用 UTF-8/宽字符 API 处理；缺失素材提供重定位与批量修复。
 
 ---
 
-## 13. 非目标与边界（阶段 0~3 明确不做）
+## 7. 安全与权限
 
-- 不做云同步、账号、协作、插件市场（V4，需单独立项）。
-- 不做 AI 抠像/字幕/配音（V3）。
-- 不做多人实时协同的数据结构预留。
-- 不在 V1 实现代理文件自动转码（接口预留，功能后置）。
-- 不为 Web 端承诺“任意码率任意长度的 MP4 导出”，只承诺经实测的能力边界。
+1. Tauri capabilities 最小化：仅启用必需插件与命令；文件读写限制在用户选择路径与受控目录。
+2. 不提供通用 shell 执行能力；FFmpeg 由 Rust 以固定可执行文件 + 参数数组调用；参数来自白名单模板，禁止把用户字符串拼进命令行。
+3. 下载仅 HTTPS，固定域名/版本，SHA-256 校验；下载前展示来源、版本、许可证、大小、硬件要求。
+4. 模型安装前展示许可证并要求确认；不静默安装。
+5. 日志不记录素材内容、字幕全文或用户隐私路径（必要时仅记录文件名哈希）。
+6. 卸载默认保留用户工程、素材、模型、设置与导出文件。
 
 ---
 
-## 14. 已确认决策（2026-12-18，用户确认“按推荐执行”）
+## 8. 测试策略（阶段 0 设计，未执行）
 
-| 事项 | 决策 |
-| --- | --- |
-| FFmpeg 分发形态 | 采用 **LGPL 构建**：优先硬件编码（`h264_mf`/`nvenc`/`amf`），兜底 `libopenh264`；**不使用 `libx264`**，不引入 GPL 传染 |
-| Windows 安装器 | **NSIS 为主**，同时产出 **MSI**（两者都构建，交付说明注明差异） |
-| 代码签名 | 无证书，**未签名交付**；交付文档与“关于”页面明确说明 SmartScreen 提示 |
-| 版本控制 | 已 `git init` 并提交阶段 0 基线（commit `9e87f54`） |
-| V1 范围 | 以 `product-requirements.md` 第 2/3 节为阶段 2 验收唯一依据 |
-| Web 导出边界 | WebCodecs 可用则 MP4，否则 WebM（MediaRecorder）降级并在 UI 明示 |
-| 界面语言 | V1 中文 |
-| 清理项 | 误建的空目录 `E:\video剪切工具` 已删除 |
+| 层 | 方式 | 覆盖 |
+| --- | --- | --- |
+| 纯逻辑 | Vitest | 时间/帧率、命令可逆、求值、关键帧、蒙版、转场、字幕时间 |
+| 组件 | Testing Library + jsdom | 双模式无损、面板交互、错误提示、快捷键 |
+| Rust | `cargo test` | 路径处理、参数构建、进度解析、哈希校验、错误映射 |
+| 集成 | 真实素材 + ffprobe/ffmpeg | 导入、缩略图、波形、代理、MP4 导出、预览/导出一致性 |
+| E2E | Playwright（WebView 或 Web 开发壳） | 新建→导入→剪辑→保存→重开→导出 |
+| 人工 | Windows 10/11 | 安装/升级/卸载、中文/空格路径、离线、AI 断网、硬件编码回退 |
 
-后续如需变更上述决策，须先更新本节并记录原因与影响。
+性能预算（阶段 5 验收口径，先记录为待实测目标）：1080p30 预览 ≥24 fps（代理可降质）；10 分钟 1080p 工程导出可完成且进度真实；AI 分割与 ASR 在 CPU 上有可接受吞吐（具体阈值阶段 3 实测后定）。
+
+---
+
+## 9. 阶段 0 结论
+
+1. 现有仓库可作为基础继续演进：文档模型、命令、双壳、媒体导入、时间轴与桌面壳已具备，不需要推倒重来。
+2. 需要补齐的核心是：FFmpeg/ffprobe 后端、多轨与专业编辑能力、统一导出渲染图、AI 模型中心与两类本地 AI、安装器与 Windows 实测。
+3. 建议在阶段 1 先完成 UI 技术栈落地（Tailwind/shadcn/dnd-kit）与工程模型 v2 迁移，再进入阶段 2 媒体主流程。
+4. 本阶段**未进行**任何大规模编码、AI 推理、MP4 导出或安装器制作；结论均基于仓库检查、环境实测与公开资料。
+
+### 待用户确认事项
+
+1. 是否同意本架构（尤其 ADR-02 渐进迁移 UI、ADR-07 CPU 优先/DirectML 实验性、ADR-08 模型按需下载）。
+2. 是否同意阶段 1 先做 UI 技术栈迁移 + 工程模型 v2（会带来一次较大重构，但为后续阶段降低返工）。
+3. 现有未提交的阶段 2 第一步改动如何处理：提交、保留待整合，还是按新阶段计划重排。
+4. 本地 AI 默认模型组合是否按 `AI_MODEL_SELECTION.md` 的建议执行（MODNet + Whisper small 为第一版默认）。

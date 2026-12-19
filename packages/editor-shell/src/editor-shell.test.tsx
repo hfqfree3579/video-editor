@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { createClip, createProject } from '@videostudio/core';
-import type { RuntimeAdapter } from '@videostudio/runtime';
+import { activeSequence, createClip, createProject } from '@videostudio/core';
+import { createWebLocalStore, type RuntimeAdapter } from '@videostudio/runtime';
 import { createEditorStore, type EditorStore } from '@videostudio/state';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -8,15 +8,32 @@ import { EditorShell } from './EditorShell.js';
 
 const runtime: RuntimeAdapter = {
   kind: 'web',
-  capabilities: { fileSystemAccess: true, webCodecs: false, mediaRecorder: true },
+  capabilities: { fileSystemAccess: true, webCodecs: false, mediaRecorder: true, ffmpeg: false },
+  local: createWebLocalStore(window.localStorage),
   pickProjectFile: async () => null,
+  openProjectAt: async () => null,
   saveProjectText: async () => ({ saved: true, path: null, name: 'demo.vsproj' }),
+  saveProjectTextAs: async () => ({ saved: true, path: null, name: 'demo.vsproj' }),
+  pickMediaFiles: async () => [],
+  adoptMediaFiles: () => [],
+  pickDirectory: async () => null,
+  pickExportPath: async () => null,
+  probeMedia: async () => null,
+  mediaThumbnail: async () => null,
+  mediaWaveform: async () => null,
+  mediaEncoders: async () => null,
+  exportMp4: async () => {
+    throw new Error('测试运行时不支持 MP4 导出');
+  },
+  cancelMp4Export: async () => undefined,
+  saveExportFile: async () => ({ saved: true, path: null, name: 'demo.webm' }),
+  releaseMediaUrl: () => undefined,
   log: () => undefined,
 };
 
 function createFixtureStore(): EditorStore {
   const doc = createProject({ name: '测试工程' });
-  doc.tracks[0]?.clips.push(
+  activeSequence(doc).tracks[0]?.clips.push(
     createClip({ timelineStartUs: 0, durationUs: 1_000_000, kind: 'solid', color: '#333333' }),
   );
   return createEditorStore(doc, { zoom: 90 });
@@ -24,6 +41,7 @@ function createFixtureStore(): EditorStore {
 
 afterEach(() => {
   cleanup();
+  window.localStorage.clear();
 });
 
 describe('编辑器外壳与双模式', () => {
@@ -51,19 +69,19 @@ describe('编辑器外壳与双模式', () => {
     expect(after.history.undo).toHaveLength(undoLength);
   });
 
-  it('自检面板添加轨道后可通过按钮与 Ctrl+Z 撤销', () => {
+  it('时间轴工具栏添加轨道后可通过按钮与 Ctrl+Z 撤销', () => {
     const store = createFixtureStore();
-    const initialTracks = store.getState().doc.tracks.length;
+    const initialTracks = activeSequence(store.getState().doc).tracks.length;
 
     render(<EditorShell store={store} runtime={runtime} />);
     fireEvent.click(screen.getByRole('button', { name: '添加视频轨' }));
-    expect(store.getState().doc.tracks).toHaveLength(initialTracks + 1);
+    expect(activeSequence(store.getState().doc).tracks).toHaveLength(initialTracks + 1);
 
     fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
-    expect(store.getState().doc.tracks).toHaveLength(initialTracks);
+    expect(activeSequence(store.getState().doc).tracks).toHaveLength(initialTracks);
 
     fireEvent.click(screen.getByRole('button', { name: '重做' }));
-    expect(store.getState().doc.tracks).toHaveLength(initialTracks + 1);
+    expect(activeSequence(store.getState().doc).tracks).toHaveLength(initialTracks + 1);
   });
 
   it('方向键按一帧步进移动播放头', () => {
@@ -79,5 +97,33 @@ describe('编辑器外壳与双模式', () => {
 
     fireEvent.keyDown(window, { key: 'Home' });
     expect(store.getState().playheadUs).toBe(0);
+  });
+
+  it('Space 切换播放状态，选中片段后 Delete 可删除且可撤销', () => {
+    const store = createFixtureStore();
+    const clipId = activeSequence(store.getState().doc).tracks[0]!.clips[0]!.id;
+    render(<EditorShell store={store} runtime={runtime} />);
+
+    fireEvent.keyDown(window, { code: 'Space' });
+    expect(store.getState().isPlaying).toBe(true);
+    fireEvent.keyDown(window, { code: 'Space' });
+    expect(store.getState().isPlaying).toBe(false);
+
+    store.getState().select({ trackId: activeSequence(store.getState().doc).tracks[0]!.id, clipId });
+    fireEvent.keyDown(window, { key: 'Delete' });
+    expect(activeSequence(store.getState().doc).tracks[0]!.clips).toHaveLength(0);
+
+    store.getState().undo();
+    expect(activeSequence(store.getState().doc).tracks[0]!.clips).toHaveLength(1);
+  });
+
+  it('导出按钮打开真实导出面板并显示能力边界', () => {
+    const store = createFixtureStore();
+    render(<EditorShell store={store} runtime={runtime} />);
+
+    fireEvent.click(screen.getByRole('button', { name: '导出' }));
+    const dialog = screen.getByRole('dialog', { name: '导出视频' });
+    expect(dialog.textContent).toContain('浏览器环境');
+    expect(dialog.textContent).toContain('MP4 需要桌面端 FFmpeg');
   });
 });

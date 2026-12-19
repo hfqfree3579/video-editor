@@ -24,7 +24,7 @@
 
 | 依赖 | 实测 | 结论 |
 | --- | --- | --- |
-| Rust / Cargo | 默认 stable 1.88.0（host `x86_64-pc-windows-msvc`）；已安装 **1.92.0** 供 Tauri 使用 | tauri 2.13 依赖要求 rustc ≥ 1.92，构建脚本以 `RUSTUP_TOOLCHAIN=1.92.0` 指定，不修改全局默认 |
+| Rust / Cargo | 默认 stable 1.88.0（host `x86_64-pc-windows-msvc`）；已安装 **1.92.0** 与 **1.94.0** | tauri 2.13 要求 rustc ≥ 1.92；阶段 2 引入的 `tauri-plugin-dialog/fs` 要求 ≥ 1.94，构建脚本以 `RUSTUP_TOOLCHAIN=1.94.0` 指定，不修改全局默认 |
 | MSVC | VS 生成工具 2022 17.14.7（含 VC Tools x64/x86） | 满足链接需求 |
 | Windows SDK | 10.0.26100.0 | 满足 WiX/NSIS 与系统 API |
 | WebView2 Runtime | 已安装 126.x / 137.x | 本机可运行；安装包仍需声明该前提 |

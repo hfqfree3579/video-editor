@@ -109,8 +109,7 @@ body {
   color: #fff;
 }
 
-.vs-mode-switch__btn:focus-visible,
-.vs-btn:focus-visible {
+.vs-mode-switch__btn:focus-visible {
   outline: 2px solid var(--vs-accent);
   outline-offset: 2px;
 }
@@ -214,35 +213,6 @@ body {
   gap: 8px;
 }
 
-.vs-btn {
-  border: 1px solid var(--vs-border);
-  background: var(--vs-panel-alt);
-  color: var(--vs-text);
-  padding: 7px 13px;
-  border-radius: 8px;
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.vs-btn:hover:not(:disabled) {
-  border-color: var(--vs-accent);
-}
-
-.vs-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.vs-btn--primary {
-  background: var(--vs-accent);
-  border-color: var(--vs-accent);
-  color: #fff;
-}
-
-.vs-btn--ghost {
-  background: transparent;
-}
-
 .vs-kv {
   display: grid;
   gap: 6px;
@@ -343,4 +313,499 @@ body {
 .vs-empty {
   color: var(--vs-muted);
   font-size: 12px;
+}
+
+/* ---------- 阶段 2：编辑器面板 ---------- */
+
+.vs-media {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  flex: 1;
+}
+
+.vs-media__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: auto;
+}
+
+.vs-media__item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--vs-border);
+  border-radius: 10px;
+  background: var(--vs-panel-alt);
+  cursor: grab;
+}
+
+.vs-media__item--missing {
+  border-color: var(--vs-danger);
+}
+
+.vs-media__meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.vs-media__name {
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vs-media__actions {
+  display: flex;
+  gap: 6px;
+}
+
+.vs-error {
+  margin: 0;
+  color: var(--vs-danger);
+  font-size: 12px;
+  white-space: pre-wrap;
+  font-family: inherit;
+}
+
+.vs-note {
+  margin: 0;
+  color: var(--vs-todo);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.vs-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  flex: 1;
+}
+
+.vs-preview__stage {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  background: #05070a;
+  border: 1px solid var(--vs-border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.vs-preview__canvas {
+  max-width: 100%;
+  max-height: 100%;
+  height: auto;
+  width: auto;
+  display: block;
+}
+
+.vs-preview__controls {
+  justify-content: flex-start;
+}
+
+.vs-preview__controls input[type='range'] {
+  flex: 1;
+  min-width: 120px;
+  accent-color: var(--vs-accent);
+}
+
+.vs-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  flex: 1;
+}
+
+.vs-timeline__toolbar {
+  flex: none;
+}
+
+.vs-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--vs-muted);
+}
+
+.vs-timeline__scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--vs-border);
+  border-radius: 10px;
+  background: var(--vs-panel-alt);
+}
+
+.vs-timeline__content {
+  position: relative;
+  min-height: 100%;
+}
+
+.vs-timeline__ruler-row,
+.vs-track {
+  display: flex;
+  align-items: stretch;
+}
+
+.vs-timeline__head,
+.vs-track__head {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  padding: 6px 8px;
+  background: var(--vs-panel);
+  border-right: 1px solid var(--vs-border);
+  font-size: 12px;
+  color: var(--vs-muted);
+}
+
+.vs-timeline__head--ruler {
+  height: 26px;
+  padding: 0 8px;
+  justify-content: center;
+}
+
+.vs-timeline__ruler {
+  position: relative;
+  height: 26px;
+  border-bottom: 1px solid var(--vs-border);
+  background: var(--vs-panel);
+  cursor: pointer;
+  flex: none;
+}
+
+.vs-timeline__tick {
+  position: absolute;
+  top: 4px;
+  font-size: 10px;
+  color: var(--vs-muted);
+  border-left: 1px solid var(--vs-border);
+  padding-left: 3px;
+  height: 20px;
+  font-family: 'Cascadia Mono', Consolas, monospace;
+}
+
+.vs-track {
+  border-bottom: 1px solid var(--vs-border);
+}
+
+.vs-track__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--vs-text);
+}
+
+.vs-track__actions {
+  display: flex;
+  gap: 4px;
+}
+
+.vs-mini-btn {
+  border: 1px solid var(--vs-border);
+  background: transparent;
+  color: var(--vs-muted);
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.vs-mini-btn:hover {
+  color: var(--vs-text);
+  border-color: var(--vs-accent);
+}
+
+.vs-track__lane {
+  position: relative;
+  min-height: 56px;
+  flex: none;
+  cursor: crosshair;
+}
+
+.vs-clip {
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  cursor: grab;
+  user-select: none;
+  font-size: 11px;
+  color: #f4f7fb;
+}
+
+.vs-clip--video {
+  background: linear-gradient(180deg, #2f5fae, #27477f);
+}
+
+.vs-clip--audio {
+  background: linear-gradient(180deg, #2f7f5a, #245c43);
+}
+
+.vs-clip--image {
+  background: linear-gradient(180deg, #6b4fa8, #4d3a7c);
+}
+
+.vs-clip--solid,
+.vs-clip--text {
+  background: linear-gradient(180deg, #5a6273, #424856);
+}
+
+.vs-clip--subtitle {
+  background: linear-gradient(180deg, #8a5a2f, #63411f);
+}
+
+.vs-clip__transition {
+  flex: none;
+  padding: 0 5px;
+  color: #ffd479;
+  font-size: 13px;
+  pointer-events: none;
+}
+
+.vs-inspector__section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--vs-border);
+  border-radius: 8px;
+}
+
+.vs-effect-list,
+.vs-effect {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vs-effect {
+  padding: 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.vs-inspector .vs-field textarea {
+  resize: vertical;
+  min-height: 64px;
+}
+
+.vs-clip.is-selected {
+  outline: 2px solid var(--vs-accent);
+  outline-offset: -1px;
+}
+
+.vs-clip__label {
+  flex: 1;
+  padding: 0 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.vs-clip__handle {
+  width: 8px;
+  align-self: stretch;
+  cursor: ew-resize;
+  background: rgba(255, 255, 255, 0.16);
+  flex: none;
+}
+
+.vs-clip__handle:hover {
+  background: rgba(255, 255, 255, 0.4);
+}
+
+.vs-timeline__playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--vs-danger);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.vs-inspector {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.vs-inspector__clip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--vs-border);
+}
+
+.vs-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--vs-muted);
+}
+
+.vs-input {
+  background: var(--vs-panel-alt);
+  border: 1px solid var(--vs-border);
+  border-radius: 8px;
+  color: var(--vs-text);
+  padding: 6px 8px;
+  font-size: 13px;
+  font-family: inherit;
+}
+
+.vs-field input[type='range'] {
+  accent-color: var(--vs-accent);
+}
+
+.vs-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vs-notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--vs-border);
+  background: var(--vs-panel);
+  font-size: 12px;
+  color: var(--vs-text);
+}
+
+.vs-notice--warn {
+  border-color: var(--vs-todo);
+}
+
+.vs-notice span {
+  flex: 1;
+  min-width: 0;
+}
+
+.vs-modal {
+  position: fixed;
+  inset: 0;
+  background: rgba(3, 5, 8, 0.66);
+  display: grid;
+  place-items: center;
+  z-index: 40;
+  padding: 20px;
+}
+
+.vs-modal__panel {
+  width: min(520px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: var(--vs-panel);
+  border: 1px solid var(--vs-border);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+}
+
+.vs-modal__title {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.vs-progress {
+  height: 10px;
+  border-radius: 6px;
+  background: var(--vs-panel-alt);
+  border: 1px solid var(--vs-border);
+  overflow: hidden;
+}
+
+.vs-progress__bar {
+  height: 100%;
+  background: var(--vs-accent);
+  transition: width 120ms linear;
+}
+
+/* ---------- 阶段 1：dnd-kit 拖拽反馈 ---------- */
+
+.vs-media__item.is-dragging {
+  opacity: 0.6;
+  cursor: grabbing;
+  z-index: 10;
+}
+
+.vs-media__thumb {
+  width: 64px;
+  height: 40px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid var(--vs-border);
+  flex: none;
+  background: #000;
+}
+
+.vs-track__lane.is-drop-target {
+  background: rgba(76, 141, 255, 0.12);
+  outline: 1px dashed var(--vs-accent);
+  outline-offset: -1px;
+}
+
+/* ---------- 阶段 1：错误边界 ---------- */
+
+.vs-crash {
+  margin: 24px auto;
+  max-width: 760px;
+  padding: 20px;
+  border: 1px solid var(--vs-danger);
+  border-radius: 12px;
+  background: var(--vs-panel);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.vs-crash__title {
+  margin: 0;
+  font-size: 16px;
+  color: var(--vs-danger);
+}
+
+.vs-crash__detail {
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--vs-panel-alt);
+  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-size: 12px;
+  white-space: pre-wrap;
 }

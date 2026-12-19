@@ -4,6 +4,7 @@ import { createEditorStore } from '@videostudio/state';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import '@videostudio/ui/styles.css';
+import './tailwind.css';
 import { createDesktopRuntime } from './desktop-runtime.js';
 
 const store = createEditorStore(createProject({ name: '未命名项目' }));

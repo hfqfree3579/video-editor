@@ -28,14 +28,19 @@ export interface EditorState {
   playheadUs: number;
   /** 时间轴缩放：每秒像素数。 */
   zoom: number;
+  /** 是否处于播放状态（由播放引擎驱动，不写入文档）。 */
+  isPlaying: boolean;
   history: History;
   dispatch(command: Command, options?: ApplyOptions): void;
   undo(): void;
   redo(): void;
   setMode(mode: EditorMode): void;
   setPlayhead(timeUs: number): void;
+  setPlaying(playing: boolean): void;
   select(selection: Partial<Selection>): void;
   setZoom(zoom: number): void;
+  /** 载入工程文档：清空历史与 UI 关联状态（打开/新建/恢复草稿）。 */
+  loadDoc(doc: ProjectDoc): void;
 }
 
 export type EditorStore = StoreApi<EditorState>;
@@ -56,6 +61,7 @@ export function createEditorStore(
     selection: { trackId: null, clipId: null },
     playheadUs: options.playheadUs ?? 0,
     zoom: options.zoom ?? 60,
+    isPlaying: false,
     history: emptyHistory(),
 
     dispatch(command, dispatchOptions) {
@@ -88,12 +94,27 @@ export function createEditorStore(
       set({ playheadUs: clampUs(Math.round(timeUs), 0, duration) });
     },
 
+    setPlaying(playing) {
+      if (get().isPlaying === playing) return;
+      set({ isPlaying: playing });
+    },
+
     select(selection) {
       set({ selection: { ...get().selection, ...selection } });
     },
 
     setZoom(zoom) {
       set({ zoom: Math.min(Math.max(zoom, 5), 600) });
+    },
+
+    loadDoc(doc) {
+      set({
+        doc,
+        history: emptyHistory(),
+        selection: { trackId: null, clipId: null },
+        playheadUs: 0,
+        isPlaying: false,
+      });
     },
   }));
 }

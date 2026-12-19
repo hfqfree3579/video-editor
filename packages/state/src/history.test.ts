@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addTrackCommand, createProject, renameProjectCommand } from '@videostudio/core';
+import { addTrackCommand, activeSequence, createProject, renameProjectCommand } from '@videostudio/core';
 import { COALESCE_WINDOW_MS, HISTORY_LIMIT, applyCommand, emptyHistory, redo, undo } from './history.js';
 
 describe('命令历史', () => {
@@ -36,7 +36,7 @@ describe('命令历史', () => {
     expect(state.history.undo).toHaveLength(1);
     expect(state.history.undo[0]?.commands).toHaveLength(2);
     const undone = undo(state.history, state.doc)!;
-    expect(undone.doc.tracks).toHaveLength(doc.tracks.length);
+    expect(activeSequence(undone.doc).tracks).toHaveLength(activeSequence(doc).tracks.length);
   });
 
   it('超出时间窗不再合并', () => {

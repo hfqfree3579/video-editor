@@ -5,8 +5,9 @@ import { createEditorStore } from '@videostudio/state';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import '@videostudio/ui/styles.css';
+import './tailwind.css';
 
-// 阶段 1：应用级 store 与运行时在此创建；阶段 2 会接入项目管理（新建/打开/自动保存）。
+// 应用级 store 与运行时在此创建；工程管理与媒体引擎由 EditorShell 内的会话负责。
 const store = createEditorStore(createProject({ name: '未命名项目' }));
 const runtime = createWebRuntime();
 

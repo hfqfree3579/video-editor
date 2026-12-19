@@ -1,0 +1,288 @@
+/**
+ * 工程 → FFmpeg 渲染计划（纯函数）。
+ * 只产出受控字段，不拼接命令行；FFmpeg 参数由 Rust 生成（ADR-03）。
+ */
+
+import {
+  activeSequence,
+  findAsset,
+  projectDurationUs,
+  type Clip,
+  type ExportPreset,
+  type ProjectDoc,
+  type TextStyle,
+  type Track,
+  type Transition,
+} from '@videostudio/core';
+import type {
+  RenderEffect,
+  RenderPlan,
+  RenderPlanAudio,
+  RenderPlanLayer,
+  RenderTextSpec,
+} from '@videostudio/runtime';
+
+export interface RenderPlanResult {
+  plan: RenderPlan;
+  /** 未进入导出或可能失败的部分，必须展示给用户，不能静默丢层。 */
+  warnings: string[];
+}
+
+function subtitleStyle(content: string): TextStyle {
+  return {
+    content,
+    fontFamily: 'Microsoft YaHei',
+    fontSizePx: 44,
+    fontWeight: 600,
+    color: '#ffffff',
+    backgroundColor: null,
+    align: 'center',
+    lineHeight: 1.3,
+    strokeColor: '#000000',
+    strokeWidthPx: 3,
+  };
+}
+
+function textSpecFor(clip: Clip): RenderTextSpec | null {
+  const style =
+    clip.kind === 'subtitle'
+      ? (clip.text ?? (clip.subtitle ? subtitleStyle(clip.subtitle.text) : null))
+      : clip.text;
+  if (!style || style.content.trim() === '') return null;
+  return {
+    content: style.content,
+    fontFamily: style.fontFamily,
+    fontSizePx: style.fontSizePx,
+    fontWeight: style.fontWeight,
+    color: style.color,
+    backgroundColor: style.backgroundColor,
+    align: style.align,
+    lineHeight: style.lineHeight,
+    strokeColor: style.strokeColor,
+    strokeWidthPx: style.strokeWidthPx,
+    shadowColor: style.shadowColor ?? null,
+    shadowOffsetPx: style.shadowOffsetPx ?? 0,
+  };
+}
+
+function effectsFor(clip: Clip): RenderEffect[] {
+  return clip.effects
+    .filter((effect) => effect.enabled)
+    .map((effect) => ({ effectType: effect.effectType, params: { ...effect.params } }));
+}
+
+interface FadeSpan {
+  fadeInUs: number;
+  fadeOutUs: number;
+}
+
+function fadesFor(
+  transitions: readonly Transition[],
+  clip: Clip,
+  warnings: string[],
+  reported: Set<string>,
+): FadeSpan {
+  let fadeInUs = 0;
+  let fadeOutUs = 0;
+  for (const transition of transitions) {
+    if (transition.toClipId === clip.id || transition.fromClipId === clip.id) {
+      if (transition.type !== 'fade' && !reported.has(transition.id)) {
+        reported.add(transition.id);
+        warnings.push(`转场类型 ${transition.type} 暂未进入导出，已按淡入淡出处理`);
+      }
+    }
+    if (transition.type !== 'fade') continue;
+    if (transition.toClipId === clip.id) {
+      fadeInUs = Math.min(transition.durationUs, clip.durationUs);
+    }
+    if (transition.fromClipId === clip.id) {
+      fadeOutUs = Math.min(transition.durationUs, clip.durationUs);
+    }
+  }
+  return { fadeInUs, fadeOutUs };
+}
+
+function layerFor(
+  clip: Clip,
+  assetKind: 'video' | 'image',
+  path: string,
+  fades: FadeSpan,
+): RenderPlanLayer {
+  return {
+    kind: assetKind === 'image' ? 'image' : 'video',
+    path,
+    color: null,
+    startUs: clip.timelineStartUs,
+    durationUs: clip.durationUs,
+    sourceInUs: clip.sourceInUs,
+    speedNum: clip.speed.num,
+    speedDen: clip.speed.den,
+    fit: clip.fit,
+    transform: { ...clip.transform },
+    crop: clip.crop ? { ...clip.crop } : null,
+    label: clip.label,
+    text: null,
+    effects: effectsFor(clip),
+    ...fades,
+  };
+}
+
+function solidLayer(clip: Clip, fades: FadeSpan): RenderPlanLayer {
+  return {
+    kind: 'solid',
+    path: null,
+    color: clip.color ?? '#000000',
+    startUs: clip.timelineStartUs,
+    durationUs: clip.durationUs,
+    sourceInUs: 0,
+    speedNum: 1,
+    speedDen: 1,
+    fit: clip.fit,
+    transform: { ...clip.transform },
+    crop: null,
+    label: clip.label,
+    text: null,
+    effects: [],
+    ...fades,
+  };
+}
+
+function textLayer(clip: Clip, text: RenderTextSpec, fades: FadeSpan): RenderPlanLayer {
+  return {
+    kind: 'text',
+    path: null,
+    color: null,
+    startUs: clip.timelineStartUs,
+    durationUs: clip.durationUs,
+    sourceInUs: 0,
+    speedNum: 1,
+    speedDen: 1,
+    fit: 'contain',
+    transform: { ...clip.transform },
+    crop: null,
+    label: clip.label,
+    text,
+    effects: [],
+    ...fades,
+  };
+}
+
+function audioGain(track: Track, clip: Clip): number {
+  return Math.max(0, Math.min(2, clip.volume * track.gain));
+}
+
+/** 从当前工程生成渲染计划；调用方负责提供最终输出路径。 */
+export function buildRenderPlan(
+  doc: ProjectDoc,
+  preset: ExportPreset,
+  outputPath: string,
+): RenderPlanResult {
+  const sequence = activeSequence(doc);
+  const warnings: string[] = [];
+  const reportedTransitions = new Set<string>();
+  const tracks = [...sequence.tracks].sort((a, b) => a.index - b.index);
+  const hasSolo = tracks.some((track) => track.solo);
+  const layers: RenderPlanLayer[] = [];
+  const audio: RenderPlanAudio[] = [];
+
+  for (const track of tracks) {
+    if (hasSolo && !track.solo) continue;
+    if (track.hidden) continue;
+    if (track.muted && track.kind === 'audio') continue;
+    const clips = [...track.clips].sort(
+      (a, b) => a.timelineStartUs - b.timelineStartUs || a.layerOrder - b.layerOrder,
+    );
+
+    for (const clip of clips) {
+      const asset = clip.kind === 'media' ? findAsset(doc, clip.assetId) : null;
+      const fades = fadesFor(sequence.transitions, clip, warnings, reportedTransitions);
+
+      if (clip.kind === 'text' || clip.kind === 'subtitle') {
+        const text = textSpecFor(clip);
+        if (!text) {
+          warnings.push(`文字/字幕片段「${clip.label}」没有文本内容，已跳过`);
+        } else if (track.kind !== 'audio') {
+          layers.push(textLayer(clip, text, fades));
+        }
+        continue;
+      }
+      if (clip.kind === 'adjustment') {
+        warnings.push(`调整片段「${clip.label}」暂未进入 MP4 导出`);
+        continue;
+      }
+
+      if (clip.kind === 'solid') {
+        if (track.kind !== 'audio') layers.push(solidLayer(clip, fades));
+        continue;
+      }
+
+      if (clip.kind !== 'media') continue;
+      if (!asset) {
+        warnings.push(`片段「${clip.label}」引用的素材不存在，已跳过`);
+        continue;
+      }
+      if (asset.missing) {
+        warnings.push(`片段「${clip.label}」的素材文件缺失，已跳过`);
+        continue;
+      }
+      if (asset.source.path === '') {
+        warnings.push(`片段「${clip.label}」缺少素材路径，已跳过`);
+        continue;
+      }
+      if (asset.source.pathKind === 'relative') {
+        warnings.push(`片段「${clip.label}」使用相对路径，导出可能找不到文件`);
+      }
+
+      const wantsAudio =
+        (track.kind === 'audio' || track.kind === 'video') &&
+        !track.muted &&
+        asset.probe?.audio !== null &&
+        asset.probe?.audio !== undefined;
+
+      if (track.kind !== 'audio' && asset.kind !== 'audio') {
+        layers.push(
+          layerFor(clip, asset.kind === 'image' ? 'image' : 'video', asset.source.path, fades),
+        );
+      }
+
+      if (wantsAudio) {
+        const speed = clip.speed.num / clip.speed.den;
+        if (speed < 0.5 || speed > 2) {
+          warnings.push(
+            `片段「${clip.label}」的倍速 ${speed.toFixed(2)}x 超出音频变速范围，音频按 0.5x~2x 夹取`,
+          );
+        }
+        audio.push({
+          path: asset.source.path,
+          startUs: clip.timelineStartUs,
+          durationUs: clip.durationUs,
+          sourceInUs: clip.sourceInUs,
+          speedNum: clip.speed.num,
+          speedDen: clip.speed.den,
+          volume: audioGain(track, clip),
+          fadeInUs: fades.fadeInUs,
+          fadeOutUs: fades.fadeOutUs,
+        });
+      }
+    }
+  }
+
+  const plan: RenderPlan = {
+    width: preset.width,
+    height: preset.height,
+    fpsNum: preset.frameRate.num,
+    fpsDen: preset.frameRate.den,
+    durationUs: projectDurationUs(doc),
+    outputPath,
+    audioSampleRate: preset.audioSampleRate,
+    audioChannels: 2,
+    background: sequence.backgroundColor,
+    layers,
+    audio,
+    encoderPreference: preset.encoderPreference,
+    videoBitrate: preset.bitRate.target,
+    audioBitrate: preset.audioBitRate,
+  };
+
+  return { plan, warnings };
+}

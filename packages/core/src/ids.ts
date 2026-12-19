@@ -4,7 +4,8 @@
  * 只依赖 Web Crypto（浏览器 / Node 18+ / Tauri WebView 均提供），不引入 node:crypto。
  */
 
-export type IdPrefix = 'prj' | 'ast' | 'trk' | 'clp' | 'eff' | 'pre' | 'job';
+export type IdPrefix =
+  'prj' | 'seq' | 'ast' | 'trk' | 'clp' | 'eff' | 'pre' | 'job' | 'msk' | 'trs' | 'mrk';
 
 const ALPHABET = '0123456789abcdefghjkmnpqrstvwxyz';
 const PAYLOAD_LENGTH = 26;

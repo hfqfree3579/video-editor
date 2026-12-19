@@ -1,0 +1,18 @@
+{
+  "component": "FFmpeg / ffprobe",
+  "source": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-lgpl-8.1.zip",
+  "archiveSha256": "8CE4A12189D8594359A821EF83D9B405BB6E49E0D84DF2EAABE777B0B88697C7",
+  "ffmpegVersion": "n8.1.4-42-g989534991c-20261217",
+  "platform": "windows-x64",
+  "license": "LGPL-3.0-or-later（构建参数含 --enable-version3；不含 GPL 的 libx264/libx265）",
+  "h264Encoders": ["h264_mf", "libopenh264", "h264_nvenc", "h264_qsv", "h264_amf"],
+  "audioEncoder": "aac",
+  "usage": "仅由 Rust 后端以参数数组调用；优先 h264_mf，失败回退 libopenh264。",
+  "verifiedAt": "2026-12-18",
+  "verifiedCommands": [
+    "ffmpeg -version",
+    "ffmpeg -encoders",
+    "ffmpeg -f lavfi -i testsrc2=size=640x360:rate=25 -t 2 -c:v h264_mf -pix_fmt yuv420p out.mp4",
+    "ffmpeg -f lavfi -i testsrc2=size=640x360:rate=25 -t 2 -c:v libopenh264 -pix_fmt yuv420p out.mp4"
+  ]
+}

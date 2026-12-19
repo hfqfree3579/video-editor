@@ -1,5 +1,5 @@
-import { projectDurationUs, US_PER_SECOND } from '@videostudio/core';
-import type { EditorStore } from '@videostudio/state';
+import { activeSequence, projectDurationUs, US_PER_SECOND } from '@videostudio/core';
+import type { EditorSession } from '@videostudio/editor-panels';
 import { useEffect } from 'react';
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -9,13 +9,13 @@ function isEditableTarget(target: EventTarget | null): boolean {
 
 /**
  * 全局快捷键（V1 子集，见 docs/product-requirements.md §5）。
- * 仅绑定已有真实行为的操作：撤销/重做、播放头按帧移动、Home/End。
- * 播放/保存/复制等属于阶段 2，未实现前不占用快捷键，避免"按了没反应"。
+ * 只绑定已实现的操作：播放/暂停、撤销重做、按帧移动播放头、Home/End、保存、删除片段。
  */
-export function useEditorShortcuts(store: EditorStore): void {
+export function useEditorShortcuts(session: EditorSession): void {
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (isEditableTarget(event.target)) return;
+      const store = session.store;
       const state = store.getState();
       const mod = event.ctrlKey || event.metaKey;
 
@@ -30,29 +30,58 @@ export function useEditorShortcuts(store: EditorStore): void {
         state.redo();
         return;
       }
+      if (mod && event.key.toLowerCase() === 's') {
+        event.preventDefault();
+        void session.saveProject();
+        return;
+      }
+      if (mod && event.key.toLowerCase() === 'o') {
+        event.preventDefault();
+        void session.openProject();
+        return;
+      }
+      if (mod && event.key.toLowerCase() === 'e') {
+        event.preventDefault();
+        session.setExportOpen(true);
+        return;
+      }
 
-      const frameUs = Math.round((US_PER_SECOND * state.doc.frameRate.den) / state.doc.frameRate.num);
+      if (event.code === 'Space') {
+        event.preventDefault();
+        session.togglePlayback();
+        return;
+      }
+
+      if (event.key === 'Delete' || event.key === 'Backspace') {
+        if (!state.selection.clipId) return;
+        event.preventDefault();
+        session.deleteSelectedClip();
+        return;
+      }
+
+      const frameRate = activeSequence(state.doc).frameRate;
+      const frameUs = Math.round((US_PER_SECOND * frameRate.den) / frameRate.num);
       const step = event.shiftKey ? 10 : 1;
 
       if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
         event.preventDefault();
-        state.setPlayhead(
+        session.seekTo(
           state.playheadUs + (event.key === 'ArrowRight' ? frameUs * step : -frameUs * step),
         );
         return;
       }
       if (event.key === 'Home') {
         event.preventDefault();
-        state.setPlayhead(0);
+        session.seekTo(0);
         return;
       }
       if (event.key === 'End') {
         event.preventDefault();
-        state.setPlayhead(projectDurationUs(state.doc));
+        session.seekTo(projectDurationUs(state.doc));
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [store]);
+  }, [session]);
 }

@@ -1,5 +1,43 @@
 # 变更记录
 
+## 0.3.0 — 阶段 2（第一步）：单视频轨 + 音频 + 导出最小闭环（2026-12-18）
+
+### 新增
+
+- 新增包：`@videostudio/timeline`（片段布局纯函数：重叠判定、顺延放置、吸附、裁剪、分割；片段增删/移动/裁剪/分割/静音命令）、`@videostudio/renderer`（`CompositionFrame` 求值 + Canvas2D 绘制）、`@videostudio/export`（导出状态机 + MediaRecorder WebM 录制）、`@videostudio/editor-panels`（会话控制、媒体库、预览、时间轴、检查器、导出面板、草稿提示）。
+- `core`：新增 `createMediaAsset` 与 `addAssetCommand` / `removeAssetCommand`（移除素材时同步移除引用片段，可完整撤销）。
+- `state`：新增 `isPlaying`、`setPlaying`、`loadDoc`（打开/新建/恢复草稿时重置历史与选中）。
+- `runtime`：`RuntimeAdapter` 扩展 `pickMediaFiles` / `adoptMediaFiles` / `saveExportFile` / `releaseMediaUrl`；新增真实媒体探测 `probeMediaUrl`（HTMLMediaElement/Image，失败给可读原因）、类型推断与 MIME 映射。
+- 桌面端：接入 Tauri 官方 `dialog` + `fs` 插件，实现原生打开/保存工程、选择媒体（读取为 Blob）、导出文件另存；`capabilities/default.json` 增加对应权限；Rust 工具链固定 1.94.0（插件 MSRV）。
+- UI：顶栏工程操作（新建/打开/保存/导出）、保存状态、撤销重做、模式切换；媒体库（点击/拖放导入、加入时间轴、移除）；预览画布（求值渲染 + 播放/暂停/定位）；时间轴（轨道头、片段拖拽移动/左右裁剪、播放头、缩放、吸附、分割、删除、添加/删除轨道、静音）；检查器（起点/时长/音量/画面适配/分割删除）；导出面板（真实进度、取消、错误、能力边界说明）；草稿恢复提示。
+- 快捷键：Space 播放/暂停、Ctrl+S 保存、Ctrl+O 打开、Ctrl+E 导出、Delete/Backspace 删除片段、←/→ 按帧移动、Home/End、Ctrl+Z/Ctrl+Shift+Z/Ctrl+Y。
+- 测试：`timeline` 布局与命令 20 例、`renderer` 求值 5 例、`export` 状态机与 MIME 5 例、`runtime` 探测 6 例、`core`/`state` 追加素材与 `loadDoc` 用例；组件测试覆盖 Space/Delete/导出面板。
+- 自动保存：文档变更后 2 秒去抖写入 `localStorage` 草稿；启动时展示“恢复草稿/忽略”，不会静默覆盖工程。
+
+### 变更
+
+- `editor-shell` 移除阶段 1 临时自检面板，改由正式顶栏与面板承载；`BasicShell`/`ProShell` 接收同一 `EditorSession`，布局不同、数据与命令完全一致。
+- `scripts/build-desktop.ps1` 改为纯 ASCII 注释（Windows PowerShell 5 读取无 BOM UTF-8 会解析失败），工具链切换为 1.94.0。
+- 工程保存：Web 端 File System Access 会缓存已选文件句柄，重复保存不再弹窗；桌面端缓存路径。
+
+### 测试与构建
+
+- `corepack pnpm lint`：通过。
+- `corepack pnpm typecheck`：12 个 workspace 目标全部通过。
+- `corepack pnpm test`：11 个测试文件、99 条用例通过。
+- `corepack pnpm build`：Web 与桌面前端构建均通过。
+- `scripts/build-desktop.ps1`：Debug 产物构建成功（`apps/desktop/src-tauri/target/debug/videostudio-desktop.exe`）。
+
+### 已知问题 / 未完成（如实记录）
+
+- 导出现阶段只有 **WebM（MediaRecorder，VP9/VP8 + Opus）**，且为实时录制；**MP4（FFmpeg 或 WebCodecs）尚未实现**，属阶段 3。未做 ffprobe 产物断言脚本。
+- 桌面端 GUI 冒烟（启动→导入→编辑→保存→导出）尚未执行，需按阶段流程人工/授权后进行。
+- 桌面端媒体通过 `fs.readFile` 读入内存再建 Blob（保证 WebAudio 可录制同源音频）；超大文件内存占用高，后续改 asset 协议或 FFmpeg 解码。
+- 预览音量对片段增益 >1 的部分只按 1.0 播放（`HTMLMediaElement.volume` 上限），导出同样受此限制。
+- 缩略图、波形、素材缺失后的“重新定位”未实现（缺失仅提示与重新导入）；PIP、文字、多轨叠加未实现。
+- 自动保存使用 `localStorage`（非 IndexedDB）；草稿恢复后再次启动仍会提示，直到下次保存或忽略。
+- 工程“另存为”与“保存”共用同一入口：桌面端首次保存选路径，之后直接覆盖原路径；需要“另存为”按钮时再补。
+
 ## 0.2.0 — 阶段 1：工程骨架与双模式 UI（2026-12-18）
 
 ### 新增

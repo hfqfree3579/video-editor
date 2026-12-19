@@ -1,0 +1,7 @@
+/*
+ * Tailwind CSS 入口（v4）：自动扫描 monorepo 内的组件类名。
+ * 现有 vs-* 样式保留在 @videostudio/ui/styles.css，按 ADR-02 渐进迁移。
+ */
+@import 'tailwindcss';
+
+@source '../../../packages';
